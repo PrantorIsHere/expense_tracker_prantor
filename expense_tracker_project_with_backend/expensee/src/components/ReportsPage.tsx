@@ -22,11 +22,15 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import DateRangePicker from '@/components/DateRangePicker';
-import { AccountAvatar, ControlPanel, PageBody } from '@/components/erp';
+import { AccountAvatar, ControlPanel, PageBody, PersonLabel } from '@/components/erp';
+import { Skeleton } from '@/components/ui/skeleton';
+import { toast } from 'sonner';
 import { getAccounts, getCategories, getUsers, formatCurrency } from '@/lib/storage';
 import { apiClient } from '@/lib/api';
 import { Account, Category, Goal, Loan, Transaction, User } from '@/components/types';
-import { generateCategoryBreakdownPDF } from '@/lib/categoryBreakdownPDF';
+import { categoryReport, categorySummary, statementReport } from '@/lib/reportData';
+import { downloadExcel } from '@/lib/reportWorkbook';
+import { downloadTablePDF } from '@/lib/tableReportPDF';
 import { downloadStatementPDF } from '@/lib/monthlyStatementPDF';
 import { createStatementPeriod } from '@/lib/statementPeriod';
 import { loanRemaining, summarize } from '@/lib/finance';
@@ -93,6 +97,7 @@ export default function ReportsPage() {
   const [loans, setLoans] = useState<Loan[]>([]);
   const [goals, setGoals] = useState<Goal[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [loaded, setLoaded] = useState(false);
 
   const [range, setRange] = useState<DayRange | null>(() => RANGE_PRESETS.find(p => p.id === 'thisYear')!.range());
   const [accountId, setAccountId] = useState('all');
@@ -162,7 +167,11 @@ export default function ReportsPage() {
       setLoans(lns as Loan[]);
       setGoals(gls as Goal[]);
       setAccounts(accs as Account[]);
-    })();
+      setLoaded(true);
+    })().catch(() => {
+      toast.error('Could not load the report data. Reload the page to try again.');
+      setLoaded(true);
+    });
   }, []);
 
   const today = todayKey();
@@ -217,24 +226,7 @@ export default function ReportsPage() {
   }, [current, effectiveRange, granularity]);
 
   // Category analysis (income and expense transactions only; loans are in Cash flow)
-  const categoryRows = useMemo(() => {
-    const byKey = new Map<string, { id: string; name: string; color: string; income: number; expense: number; count: number }>();
-    const findCategory = (t: Row) => categories.find(c => c.id === t.categoryId)
-      || categories.find(c => t.categoryName && c.name.toLowerCase() === t.categoryName.toLowerCase());
-    for (const t of current) {
-      if (t.type !== 'income' && t.type !== 'expense') continue;
-      const cat = findCategory(t);
-      const id = cat?.id ?? 'uncategorized';
-      const entry = byKey.get(id) ?? {
-        id, name: cat?.name ?? (t.categoryName || 'Uncategorized'), color: cat?.color ?? t.categoryColor ?? '#9ca3af',
-        income: 0, expense: 0, count: 0,
-      };
-      entry[t.type] += t.amount;
-      entry.count += 1;
-      byKey.set(id, entry);
-    }
-    return [...byKey.values()].map(r => ({ ...r, net: r.income - r.expense }));
-  }, [current, categories]);
+  const categoryRows = useMemo(() => categorySummary(current, categories), [current, categories]);
 
   const sortedCategories = useMemo(() => [...categoryRows].sort((a, b) => {
     const dir = sort.desc ? -1 : 1;
@@ -251,11 +243,13 @@ export default function ReportsPage() {
   }, [categoryRows]);
 
   const userRows = useMemo(() => {
-    const byUser = new Map<string, { name: string; income: number; expense: number }>();
+    const byUser = new Map<string, { name: string; avatar: string | null; income: number; expense: number }>();
     for (const t of current) {
       if (t.type !== 'income' && t.type !== 'expense') continue;
-      const name = users.find(u => u.id === t.userId)?.name || t.userName || 'Unassigned';
-      const entry = byUser.get(name) ?? { name, income: 0, expense: 0 };
+      const person = users.find(u => u.id === t.userId);
+      const name = person?.name || t.userName || 'Unassigned';
+      const entry = byUser.get(name) ?? { name, avatar: null, income: 0, expense: 0 };
+      if (!entry.avatar && person?.avatar) entry.avatar = person.avatar;
       entry[t.type] += t.amount;
       byUser.set(name, entry);
     }
@@ -274,9 +268,18 @@ export default function ReportsPage() {
   const totalBalance = accounts.reduce((s, a) => s + (a.balance ?? 0), 0);
   const filtersActive = accountId !== 'all' || userId !== 'all';
 
-  const exportStatement = () => {
+  const filters = [
+    accountId !== 'all' ? `Account: ${accounts.find(a => a.id === accountId)?.name ?? 'Unknown'}` : '',
+    userId !== 'all' ? `User: ${users.find(u => u.id === userId)?.name ?? 'Unknown'}` : '',
+  ].filter(Boolean);
+  const exportCategories = (format: 'pdf' | 'excel') => {
+    const report = categoryReport(sortedCategories, [periodLabel, ...filters].join('  /  '));
+    return format === 'excel' ? downloadExcel(report) : downloadTablePDF(report);
+  };
+  const exportStatement = (format: 'pdf' | 'excel') => {
     const period = createStatementPeriod(effectiveRange.start, effectiveRange.end);
-    downloadStatementPDF(current, users, categories, period);
+    if (format === 'excel') return downloadExcel(statementReport(current, users, categories, period, filters));
+    downloadStatementPDF(current, users, categories, period, { filters });
   };
 
   const toggleSort = (key: typeof sort.key) =>
@@ -311,7 +314,7 @@ export default function ReportsPage() {
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All users</SelectItem>
-            {users.map(u => <SelectItem key={u.id} value={u.id}>{u.name}</SelectItem>)}
+            {users.map(u => <SelectItem key={u.id} value={u.id}><PersonLabel name={u.name} src={u.avatar} /></SelectItem>)}
           </SelectContent>
         </Select>
         {filtersActive && (
@@ -330,16 +333,24 @@ export default function ReportsPage() {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem disabled={current.length === 0} onSelect={exportStatement}>Statement (PDF)</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => generateCategoryBreakdownPDF(current, categories, periodLabel)}>
-                Category breakdown (PDF)
-              </DropdownMenuItem>
+              <DropdownMenuItem disabled={current.length === 0} onSelect={() => exportStatement('pdf')}>Statement (PDF)</DropdownMenuItem>
+              <DropdownMenuItem disabled={current.length === 0} onSelect={() => exportStatement('excel')}>Statement (Excel)</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => exportCategories('pdf')}>Category breakdown (PDF)</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => exportCategories('excel')}>Category breakdown (Excel)</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
       </ControlPanel>
 
       <PageBody>
+      {!loaded ? (
+        <div className="space-y-4" role="status" aria-label="Loading">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            {Array.from({ length: 3 }, (_, i) => <Skeleton key={i} className="h-28 rounded-lg" />)}
+          </div>
+          <Skeleton className="h-72 rounded-lg" />
+        </div>
+      ) : (<>
       {/* Key figures */}
       <section className="overflow-hidden rounded-lg border bg-card" aria-label="Key figures">
         <div className="flex flex-wrap items-baseline justify-between gap-2 border-b px-4 py-2.5 text-sm">
@@ -514,10 +525,10 @@ export default function ReportsPage() {
       <Panel
         title="Category analysis"
         actions={
-          <Button variant="ghost" size="sm" className="-mr-2 h-8" onClick={() => generateCategoryBreakdownPDF(current, categories, periodLabel)}>
-            <Download className="mr-2 h-4 w-4" aria-hidden />
-            PDF
-          </Button>
+          <div className="flex items-center gap-1">
+            <Button variant="ghost" size="sm" onClick={() => exportCategories('pdf')} aria-label="Download category breakdown as PDF">PDF</Button>
+            <Button variant="ghost" size="sm" onClick={() => exportCategories('excel')} aria-label="Download category breakdown as Excel">Excel</Button>
+          </div>
         }
       >
         <Table>
@@ -594,7 +605,7 @@ export default function ReportsPage() {
               <TableBody>
                 {userRows.map(u => (
                   <TableRow key={u.name}>
-                    <TableCell className="pl-4">{u.name}</TableCell>
+                    <TableCell className="pl-4"><PersonLabel name={u.name} src={u.avatar} /></TableCell>
                     <TableCell className="text-right tabular-nums">{formatCurrency(u.income)}</TableCell>
                     <TableCell className="pr-4 text-right tabular-nums">{formatCurrency(u.expense)}</TableCell>
                   </TableRow>
@@ -707,6 +718,7 @@ export default function ReportsPage() {
           </Table>
         </Panel>
       )}
+      </>)}
       </PageBody>
     </>
   );

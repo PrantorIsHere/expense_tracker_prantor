@@ -5,6 +5,8 @@ import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { Progress } from '@/components/ui/progress';
 import AppNavbar from '@/components/AppNavbar';
+import CommandMenu from '@/components/CommandMenu';
+import { Skeleton } from '@/components/ui/skeleton';
 import TransactionManager from '@/components/TransactionManager';
 import ReportsPage from '@/components/ReportsPage';
 import LoansManager from '@/components/LoansManager';
@@ -25,6 +27,9 @@ import { summarize, loanSummary, txMeta, cashSign } from '@/lib/finance';
 export default function Index() {
   const [activeTab, setActiveTab] = useState('dashboard');
   const [txIntent, setTxIntent] = useState<{ key: number; accountId?: string; openNew?: boolean }>({ key: 0 });
+  const [settingsIntent, setSettingsIntent] = useState<{ key: number; section: string }>({ key: 0, section: 'general' });
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -38,7 +43,19 @@ export default function Index() {
     loadData();
   }, []);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandOpen(open => !open);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   const loadData = async () => {
+    try {
     const [txnsRaw, usrs, cats, accs, lnsRaw, glsRaw] = await Promise.all([
       apiClient.getTransactions(),
       getUsers(),
@@ -108,6 +125,9 @@ export default function Index() {
     setAccounts(accs as Account[]);
     setLoans(lns as unknown as Loan[]);
     setGoals(gls as Goal[]);
+    } finally {
+      setLoaded(true);
+    }
   };
 
   // ── Figures ───────────────────────────────────────────────────────────────
@@ -190,10 +210,10 @@ export default function Index() {
 
   const recent = [...rows].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()).slice(0, 8);
 
-  const userName = (t: Transaction) =>
-    users.find(u => u.id === t.userId)?.name
-    || users.find(u => t.userName && u.name.toLowerCase() === t.userName.toLowerCase())?.name
-    || t.userName || 'Unknown';
+  const personOf = (t: Transaction) =>
+    users.find(u => u.id === t.userId)
+    || users.find(u => t.userName && u.name.toLowerCase() === t.userName.toLowerCase());
+  const userName = (t: Transaction) => personOf(t)?.name || t.userName || 'Unknown';
   const categoryName = (t: Transaction) =>
     categories.find(c => c.id === t.categoryId)?.name
     || categories.find(c => t.categoryName && c.name.toLowerCase() === t.categoryName.toLowerCase())?.name
@@ -213,6 +233,11 @@ export default function Index() {
     setActiveTab('transactions');
   };
 
+  const openSettings = (section: string) => {
+    setSettingsIntent({ key: Date.now(), section });
+    setActiveTab('settings');
+  };
+
   return (
     <div className="flex h-screen flex-col bg-page">
       <AppNavbar
@@ -220,6 +245,16 @@ export default function Index() {
         onTabChange={tab => { if (tab === 'transactions') setTxIntent({ key: Date.now() }); setActiveTab(tab); }}
         pendingLoansCount={pendingLoansCount}
         activeGoalsCount={activeGoals.length}
+        onOpenCommand={() => setCommandOpen(true)}
+      />
+      <CommandMenu
+        open={commandOpen}
+        onOpenChange={setCommandOpen}
+        accounts={accounts}
+        onNavigate={tab => { if (tab === 'transactions') setTxIntent({ key: Date.now() }); setActiveTab(tab); }}
+        onNewTransaction={() => openTransactions({ openNew: true })}
+        onOpenSettings={openSettings}
+        onAccountTransactions={accountId => openTransactions({ accountId })}
       />
 
       <main className="flex-1 overflow-auto">
@@ -234,7 +269,7 @@ export default function Index() {
                 </Button>
               }
             >
-              <Button variant="secondary" size="sm" onClick={() => setActiveTab('settings')}>
+              <Button variant="secondary" size="sm" onClick={() => openSettings('accounts')}>
                 <ArrowLeftRight className="h-4 w-4" aria-hidden />
                 Transfer funds
               </Button>
@@ -244,6 +279,20 @@ export default function Index() {
             </ControlPanel>
 
             <PageBody>
+              {!loaded ? (
+                <div className="space-y-4" role="status" aria-label="Loading the dashboard">
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                    {Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-36 rounded-lg" />)}
+                  </div>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                    {Array.from({ length: 3 }, (_, i) => <Skeleton key={i} className="h-32 rounded-lg" />)}
+                  </div>
+                  <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+                    <Skeleton className="h-72 rounded-lg xl:col-span-2" />
+                    <Skeleton className="h-72 rounded-lg" />
+                  </div>
+                </div>
+              ) : (<>
               {/* Scorecards */}
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
                 <Scorecard
@@ -285,13 +334,13 @@ export default function Index() {
               <div>
                 <div className="mb-2 flex items-baseline justify-between">
                   <h2 className="text-sm font-semibold">Accounts</h2>
-                  <Button variant="link" size="sm" className="h-auto p-0" onClick={() => setActiveTab('settings')}>Manage accounts</Button>
+                  <Button variant="link" size="sm" className="h-auto p-0" onClick={() => openSettings('accounts')}>Manage accounts</Button>
                 </div>
                 {accounts.length === 0 ? (
                   <Sheet>
                     <div className="p-6 text-sm text-muted-foreground">
                       No accounts yet.{' '}
-                      <Button variant="link" size="sm" className="h-auto p-0" onClick={() => setActiveTab('settings')}>Add one in Settings</Button>
+                      <Button variant="link" size="sm" className="h-auto p-0" onClick={() => openSettings('accounts')}>Add one in Settings</Button>
                     </div>
                   </Sheet>
                 ) : (
@@ -407,7 +456,7 @@ export default function Index() {
                         const who = userName(t);
                         return (
                           <li key={t.id} className="flex items-center gap-3 px-4 py-2.5">
-                            <Avatar name={who} />
+                            <Avatar name={who} src={personOf(t)?.avatar} />
                             <div className="min-w-0 flex-1">
                               <p className="truncate text-sm font-medium">{t.title}</p>
                               <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
@@ -493,6 +542,7 @@ export default function Index() {
                   </dl>
                 </Sheet>
               )}
+              </>)}
             </PageBody>
           </TabsContent>
 
@@ -522,7 +572,7 @@ export default function Index() {
           </TabsContent>
 
           <TabsContent value="settings" className="mt-0">
-            <SettingsPage onDataChange={loadData} />
+            <SettingsPage key={settingsIntent.key} initialSection={settingsIntent.section} onDataChange={loadData} />
           </TabsContent>
 
           <TabsContent value="additional" className="mt-0">

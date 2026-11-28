@@ -2,23 +2,26 @@ import { Button } from '@/components/ui/button';
 
 export default function NotFoundPage() {
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center bg-gradient-to-br from-gray-50 to-blue-50 p-6 text-center">
-      <div className="space-y-6 max-w-md">
-        <div className="space-y-3">
-          <h1 className="text-8xl font-bold text-blue-600">404</h1>
-          <h2 className="text-2xl font-semibold text-foreground">Page Not Found</h2>
-          <p className="text-muted-foreground">The page you're looking for doesn't exist or may have been moved.</p>
+    <div className="flex min-h-screen flex-col bg-page">
+      <header className="flex h-12 items-center bg-navbar px-4 text-navbar-foreground shadow-sm">
+        <span className="text-[15px] font-semibold">Expense Tracker</span>
+      </header>
+      <main className="flex flex-1 items-start justify-center p-6 pt-[15vh]">
+        <div className="max-w-md space-y-4 rounded-lg border bg-card p-6">
+          <div>
+            <h1 className="text-xl font-semibold">Page not found</h1>
+            <p className="mt-2 text-sm text-muted-foreground">There is no page at this address.</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button asChild>
+              <a href="/">Go to the dashboard</a>
+            </Button>
+            <Button variant="secondary" onClick={() => window.history.back()}>
+              Go back
+            </Button>
+          </div>
         </div>
-
-        <div className="flex flex-col sm:flex-row gap-3 justify-center">
-          <Button asChild>
-            <a href="/">Return Home</a>
-          </Button>
-          <Button variant="outline" onClick={() => window.history.back()}>
-            Go Back
-          </Button>
-        </div>
-      </div>
+      </main>
     </div>
   );
 }

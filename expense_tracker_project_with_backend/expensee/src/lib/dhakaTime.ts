@@ -1,3 +1,5 @@
+import { orderDate } from './dateFormat';
+
 export const DHAKA_TIME_ZONE = 'Asia/Dhaka';
 
 type DhakaParts = {
@@ -57,14 +59,12 @@ export const createDhakaTimestamp = (dateInput?: string): string => {
   return `${date}T${hour}:${minute}:${second}+06:00`;
 };
 
+/** A date in Asia/Dhaka, in the order chosen in Settings (day first by default). */
 export const formatDateDhaka = (value: string | Date): string => {
   const date = typeof value === 'string' ? new Date(value) : value;
-  return new Intl.DateTimeFormat('en-GB', {
-    timeZone: DHAKA_TIME_ZONE,
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric'
-  }).format(date);
+  if (!Number.isFinite(date.getTime())) return '';
+  const { year, month, day } = getDhakaParts(date);
+  return orderDate(day, month, year);
 };
 
 export const getStoredDateInputValue = (value: string): string => {

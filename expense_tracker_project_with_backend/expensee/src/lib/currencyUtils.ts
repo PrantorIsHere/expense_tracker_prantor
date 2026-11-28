@@ -22,18 +22,20 @@ export const getCurrencyConfig = (currencyCode: string): CurrencyConfig => {
 
 export const formatCurrencyWithSettings = (amount: number, currencyCode: string = 'USD'): string => {
   const config = getCurrencyConfig(currencyCode);
-  
+  // Whole amounts show no decimals (৳626,400); amounts with cents show both digits (৳1,234.50, not ৳1,234.5).
+  const cents = Math.round(Math.abs(amount) * 100) % 100 !== 0 ? 2 : 0;
+
   // Special formatting for BDT (Taka)
   if (currencyCode === 'BDT') {
-    return `${config.symbol}${amount.toLocaleString('en-BD')}`;
+    return `${config.symbol}${amount.toLocaleString('en-BD', { minimumFractionDigits: cents, maximumFractionDigits: 2 })}`;
   }
-  
+
   // Use Intl.NumberFormat for other currencies
   try {
     return new Intl.NumberFormat('en-US', {
       style: 'currency',
       currency: currencyCode,
-      minimumFractionDigits: 0,
+      minimumFractionDigits: cents,
       maximumFractionDigits: 2
     }).format(amount);
   } catch (error) {

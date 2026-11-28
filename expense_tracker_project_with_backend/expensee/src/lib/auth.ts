@@ -124,21 +124,20 @@ export const deleteUser = async (userId: string): Promise<void> => {
  * Update the user profile — calls the server.
  * Note: add a PUT /api/users/:id server route for full profile editing.
  */
+/** Saves the signed-in user's username and email on the server and refreshes the cached session. */
 export const updateUserProfile = async (
   _userId: string,
-  _updates: Partial<AuthUser>
-): Promise<AuthUser> => {
-  throw new Error('updateUserProfile: server route not yet implemented');
+  updates: { username: string; email: string; name?: string }
+): Promise<Session> => {
+  const user = await apiClient.updateProfile(updates);
+  return toSession(user);
 };
 
-/**
- * Change password — calls the server.
- * Note: add a POST /api/auth/change-password server route.
- */
+/** Changes the signed-in user's password; the server checks the current one. */
 export const changePassword = async (
   _userId: string,
-  _currentPassword: string,
-  _newPassword: string
+  currentPassword: string,
+  newPassword: string
 ): Promise<void> => {
-  throw new Error('changePassword: server route not yet implemented');
+  await apiClient.changePassword(currentPassword, newPassword);
 };

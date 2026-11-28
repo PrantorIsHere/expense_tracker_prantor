@@ -62,6 +62,8 @@ type FinancialUserPayload = {
   name: string;
   email?: string | null;
   phone?: string | null;
+  /** Data URL from toAvatarDataUrl, or null to remove the photo. */
+  avatar?: string | null;
   type?: string;
   notes?: string | null;
 };
@@ -149,6 +151,22 @@ class ApiClient {
 
   async me() {
     return this.request('/auth/me');
+  }
+
+  async updateProfile(profile: { username: string; email: string; name?: string }) {
+    const data = await this.request<{ user: Record<string, unknown> }>('/auth/profile', {
+      method: 'PUT',
+      body: JSON.stringify(profile),
+    });
+    localStorage.setItem('auth_user', JSON.stringify(data.user));
+    return data.user;
+  }
+
+  async changePassword(currentPassword: string, newPassword: string) {
+    return this.request('/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+    });
   }
 
   logout() {

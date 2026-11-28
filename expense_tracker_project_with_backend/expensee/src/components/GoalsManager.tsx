@@ -1,36 +1,22 @@
 import { useState, useEffect, useMemo } from 'react';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { getTransactions, formatCurrency } from '@/lib/storage';
 import { apiClient } from '@/lib/api';
 import { formatDateDhaka } from '@/lib/dhakaTime';
 import { ControlPanel, PageBody, Scorecard, Sheet, Tag } from '@/components/erp';
-import { Star } from 'lucide-react';
+import { confirmAction } from '@/components/ConfirmDialog';
+import { Skeleton } from '@/components/ui/skeleton';
+import DatePicker from '@/components/DatePicker';
+import { toast } from 'sonner';
+import { listJoin } from '@/lib/text';
+import { Clock, Edit, PauseCircle, Plus, Star, Trash2 } from 'lucide-react';
 import { Goal, Transaction } from '@/types';
-import {
-  Plus,
-  Edit,
-  Trash2,
-  Target,
-  TrendingUp,
-  Calendar,
-  Wallet,
-  CheckCircle2,
-  PauseCircle,
-  PlayCircle,
-  Zap,
-  Clock,
-  PiggyBank,
-  ArrowUpRight,
-  AlertTriangle
-} from 'lucide-react';
 
 interface GoalsManagerProps {
   onDataChange: () => void;
@@ -38,6 +24,7 @@ interface GoalsManagerProps {
 
 export default function GoalsManager({ onDataChange }: GoalsManagerProps) {
   const [goals, setGoals] = useState<Goal[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [editingGoal, setEditingGoal] = useState<Goal | null>(null);
@@ -68,6 +55,8 @@ export default function GoalsManager({ onDataChange }: GoalsManagerProps) {
       setTransactions(txns as Transaction[]);
     } catch (e) {
       console.error('GoalsManager loadData error', e);
+    } finally {
+      setLoaded(true);
     }
   };
 
@@ -167,8 +156,13 @@ export default function GoalsManager({ onDataChange }: GoalsManagerProps) {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (!formData.title || !formData.targetAmount || !formData.deadline) {
-      alert('Please fill in all required fields');
+    const missing = [
+      !formData.title.trim() && 'goal name',
+      !formData.targetAmount && 'target',
+      !formData.deadline && 'deadline',
+    ].filter(Boolean);
+    if (missing.length) {
+      toast.error(`Add the ${listJoin(missing as string[])}.`);
       return;
     }
 
@@ -189,8 +183,10 @@ export default function GoalsManager({ onDataChange }: GoalsManagerProps) {
 
       if (editingGoal) {
         await apiClient.updateGoal(editingGoal.id, payload);
+        toast.success(`${formData.title.trim()} saved`);
       } else {
         await apiClient.createGoal(payload);
+        toast.success(`${formData.title.trim()} added`);
       }
 
       await loadData();
@@ -198,7 +194,7 @@ export default function GoalsManager({ onDataChange }: GoalsManagerProps) {
       setIsDialogOpen(false);
       resetForm();
     } catch (err) {
-      alert(`Failed to save goal: ${(err as Error).message}`);
+      toast.error(`Could not save the goal: ${(err as Error).message}`);
     }
   };
 
@@ -216,14 +212,21 @@ export default function GoalsManager({ onDataChange }: GoalsManagerProps) {
   };
 
   const handleDelete = async (id: string) => {
-    if (confirm('Are you sure you want to delete this goal?')) {
-      try {
-        await apiClient.deleteGoal(id);
-        await loadData();
-        onDataChange();
-      } catch (err) {
-        alert(`Failed to delete goal: ${(err as Error).message}`);
-      }
+    const goal = goals.find(g => g.id === id);
+    const ok = await confirmAction({
+      title: `Delete ${goal ? `“${goal.title}”` : 'this goal'}?`,
+      description: goal ? `${formatCurrency(goal.currentAmount)} saved of ${formatCurrency(goal.targetAmount)}.` : undefined,
+      confirmLabel: 'Delete goal',
+      destructive: true,
+    });
+    if (!ok) return;
+    try {
+      await apiClient.deleteGoal(id);
+      toast.success(goal ? `${goal.title} deleted` : 'Goal deleted');
+      await loadData();
+      onDataChange();
+    } catch (err) {
+      toast.error(`Could not delete the goal: ${(err as Error).message}`);
     }
   };
 
@@ -231,16 +234,17 @@ export default function GoalsManager({ onDataChange }: GoalsManagerProps) {
     const newStatus = goal.status === 'active' ? 'paused' : 'active';
     try {
       await apiClient.updateGoal(goal.id, { status: newStatus });
+      toast.success(newStatus === 'paused' ? `${goal.title} paused` : `${goal.title} resumed`);
       await loadData();
       onDataChange();
     } catch (err) {
-      alert(`Failed to update goal: ${(err as Error).message}`);
+      toast.error(`Could not update the goal: ${(err as Error).message}`);
     }
   };
 
   const handleAddFunds = async (goalId: string) => {
     if (!addFundsAmount || parseFloat(addFundsAmount) <= 0) {
-      alert('Please enter a valid amount');
+      toast.error('Enter an amount greater than 0.');
       return;
     }
 
@@ -256,12 +260,14 @@ export default function GoalsManager({ onDataChange }: GoalsManagerProps) {
         current_amount: newCurrent,
         status:         newStatus,
       });
+      if (newStatus === 'completed') toast.success(`${goal.title} reached its target`);
+      else toast.success(`Added ${formatCurrency(amount)} to ${goal.title}`);
       await loadData();
       onDataChange();
       setAddFundsGoalId(null);
       setAddFundsAmount('');
     } catch (err) {
-      alert(`Failed to add funds: ${(err as Error).message}`);
+      toast.error(`Could not add the amount: ${(err as Error).message}`);
     }
   };
 
@@ -272,22 +278,6 @@ export default function GoalsManager({ onDataChange }: GoalsManagerProps) {
   const totalTargetAmount = activeGoals.reduce((sum, g) => sum + g.targetAmount, 0);
   const totalSavedAmount = activeGoals.reduce((sum, g) => sum + g.currentAmount, 0);
   const overallProgress = totalTargetAmount > 0 ? (totalSavedAmount / totalTargetAmount) * 100 : 0;
-
-  const getPriorityColor = (priority: string) => {
-    switch (priority) {
-      case 'high': return 'text-red-600 dark:text-red-400 bg-red-100 dark:bg-red-900/30';
-      case 'medium': return 'text-yellow-600 dark:text-yellow-400 bg-yellow-100 dark:bg-yellow-900/30';
-      case 'low': return 'text-green-600 dark:text-green-400 bg-green-100 dark:bg-green-900/30';
-      default: return '';
-    }
-  };
-
-  const getProgressColor = (progress: number) => {
-    if (progress >= 75) return 'bg-green-500';
-    if (progress >= 50) return 'bg-blue-500';
-    if (progress >= 25) return 'bg-yellow-500';
-    return 'bg-red-500';
-  };
 
   return (
     <>
@@ -303,132 +293,85 @@ export default function GoalsManager({ onDataChange }: GoalsManagerProps) {
               </DialogTrigger>
               <DialogContent className="max-w-md">
                 <DialogHeader>
-                  <DialogTitle>
-                    {editingGoal ? 'Edit Goal' : 'Create New Savings Goal'}
-                  </DialogTitle>
+                  <DialogTitle>{editingGoal ? `Edit ${editingGoal.title}` : 'New savings goal'}</DialogTitle>
                 </DialogHeader>
                 <form onSubmit={handleSubmit} className="space-y-4">
                   <div>
-                    <Label htmlFor="goalTitle">Goal Title *</Label>
-                    <Input
-                      id="goalTitle"
-                      value={formData.title}
-                      onChange={(e) => setFormData({ ...formData, title: e.target.value })}
-                      placeholder="e.g., New Laptop, Emergency Fund"
-                      required
-                    />
-                  </div>
-
-                  <div>
-                    <Label htmlFor="goalDescription">Description</Label>
-                    <Textarea
-                      id="goalDescription"
-                      value={formData.description}
-                      onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                      placeholder="Optional description for your goal"
-                    />
+                    <Label htmlFor="goalTitle">Goal</Label>
+                    <Input id="goalTitle" value={formData.title} placeholder="For example, emergency fund" autoFocus
+                      onChange={(e) => setFormData({ ...formData, title: e.target.value })} />
                   </div>
 
                   <div className="grid grid-cols-2 gap-4">
                     <div>
-                      <Label htmlFor="goalTarget">Target Amount *</Label>
-                      <Input
-                        id="goalTarget"
-                        type="number"
-                        step="0.01"
-                        value={formData.targetAmount}
-                        onChange={(e) => setFormData({ ...formData, targetAmount: e.target.value })}
-                        placeholder="0.00"
-                        required
-                      />
+                      <Label htmlFor="goalTarget">Target</Label>
+                      <Input id="goalTarget" type="number" inputMode="decimal" step="0.01" min="0" value={formData.targetAmount}
+                        onChange={(e) => setFormData({ ...formData, targetAmount: e.target.value })} />
                     </div>
                     <div>
-                      <Label htmlFor="goalCurrent">Already Saved</Label>
-                      <Input
-                        id="goalCurrent"
-                        type="number"
-                        step="0.01"
-                        value={formData.currentAmount}
-                        onChange={(e) => setFormData({ ...formData, currentAmount: e.target.value })}
-                        placeholder="0.00"
-                      />
+                      <Label htmlFor="goalCurrent">Saved so far</Label>
+                      <Input id="goalCurrent" type="number" inputMode="decimal" step="0.01" min="0" value={formData.currentAmount}
+                        onChange={(e) => setFormData({ ...formData, currentAmount: e.target.value })} />
                     </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-4">
                     <div>
-                      <Label htmlFor="goalDeadline">Deadline *</Label>
-                      <Input
-                        id="goalDeadline"
-                        type="date"
-                        value={formData.deadline}
-                        onChange={(e) => setFormData({ ...formData, deadline: e.target.value })}
-                        required
-                      />
+                      <Label htmlFor="goalDeadline">Deadline</Label>
+                      <DatePicker id="goalDeadline" value={formData.deadline} placeholder="Pick a date"
+                        onChange={(v) => setFormData({ ...formData, deadline: v })} />
                     </div>
                     <div>
                       <Label htmlFor="goalPriority">Priority</Label>
                       <Select value={formData.priority} onValueChange={(value: 'low' | 'medium' | 'high') => setFormData({ ...formData, priority: value })}>
-                        <SelectTrigger>
-                          <SelectValue />
-                        </SelectTrigger>
+                        <SelectTrigger id="goalPriority"><SelectValue /></SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="low">🟢 Low</SelectItem>
-                          <SelectItem value="medium">🟡 Medium</SelectItem>
-                          <SelectItem value="high">🔴 High</SelectItem>
+                          <SelectItem value="low">Low</SelectItem>
+                          <SelectItem value="medium">Medium</SelectItem>
+                          <SelectItem value="high">High</SelectItem>
                         </SelectContent>
                       </Select>
                     </div>
                   </div>
 
-                  {/* Smart Preview */}
-                  {formData.targetAmount && formData.deadline && (
-                    <Card className="bg-muted/50">
-                      <CardContent className="pt-4 space-y-2">
-                        <p className="text-sm font-medium flex items-center gap-1">
-                          <Zap className="h-4 w-4 text-yellow-500" />
-                          Smart Savings Preview
-                        </p>
-                        {(() => {
-                          const target = parseFloat(formData.targetAmount) || 0;
-                          const current = parseFloat(formData.currentAmount || '0');
-                          const remaining = target - current;
-                          const deadlineDate = new Date(formData.deadline);
-                          const now = new Date();
-                          const daysLeft = Math.max(0, Math.ceil((deadlineDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)));
-                          const dailyNeeded = daysLeft > 0 ? remaining / daysLeft : remaining;
-                          const monthlyNeeded = dailyNeeded * 30;
-
-                          return (
-                            <div className="text-xs space-y-1 text-muted-foreground">
-                              <p>📅 {daysLeft} days until deadline</p>
-                              <p>💰 Need to save: {formatCurrency(dailyNeeded)}/day or {formatCurrency(monthlyNeeded)}/month</p>
-                              {financialInsights.dailySavings > 0 && (
-                                <p className={financialInsights.dailySavings >= dailyNeeded ? 'text-green-600' : 'text-red-600'}>
-                                  {financialInsights.dailySavings >= dailyNeeded
-                                    ? `✅ On track! Your current savings rate (${formatCurrency(financialInsights.dailySavings)}/day) is sufficient`
-                                    : `⚠️ Need to save ${formatCurrency(dailyNeeded - financialInsights.dailySavings)} more per day`
-                                  }
-                                </p>
-                              )}
-                              {financialInsights.dailySavings > 0 && (
-                                <p>🕐 At current rate: ~{Math.ceil(remaining / financialInsights.dailySavings)} days needed</p>
-                              )}
-                            </div>
-                          );
-                        })()}
-                      </CardContent>
-                    </Card>
-                  )}
-
-                  <div className="flex justify-end space-x-2">
-                    <Button type="button" variant="outline" onClick={() => setIsDialogOpen(false)}>
-                      Cancel
-                    </Button>
-                    <Button type="submit">
-                      {editingGoal ? 'Update Goal' : 'Create Goal'}
-                    </Button>
+                  <div>
+                    <Label htmlFor="goalDescription">Description</Label>
+                    <Textarea id="goalDescription" rows={2} value={formData.description} placeholder="Optional"
+                      onChange={(e) => setFormData({ ...formData, description: e.target.value })} />
                   </div>
+
+                  {formData.targetAmount && formData.deadline && (() => {
+                    const target = parseFloat(formData.targetAmount) || 0;
+                    const current = parseFloat(formData.currentAmount || '0');
+                    const remaining = Math.max(0, target - current);
+                    const daysLeft = Math.max(0, Math.ceil((new Date(formData.deadline).getTime() - Date.now()) / 86400000));
+                    const dailyNeeded = daysLeft > 0 ? remaining / daysLeft : remaining;
+                    const pace = financialInsights.dailySavings;
+                    return (
+                      <dl className="grid grid-cols-2 gap-x-6 gap-y-1.5 rounded-md border bg-muted/40 p-3 text-sm">
+                        <dt className="text-muted-foreground">Days to the deadline</dt>
+                        <dd className="text-right tabular-nums">{daysLeft}</dd>
+                        <dt className="text-muted-foreground">Save each day</dt>
+                        <dd className="text-right tabular-nums">{formatCurrency(dailyNeeded)}</dd>
+                        <dt className="text-muted-foreground">Save each month</dt>
+                        <dd className="text-right tabular-nums">{formatCurrency(dailyNeeded * 30)}</dd>
+                        {pace > 0 && (
+                          <>
+                            <dt className="text-muted-foreground">Your pace, last 30 days</dt>
+                            <dd className="text-right tabular-nums">{formatCurrency(pace)} a day</dd>
+                            <dd className={`col-span-2 pt-1 ${pace >= dailyNeeded ? 'text-green-700 dark:text-green-400' : 'text-amber-700 dark:text-amber-400'}`}>
+                              {pace >= dailyNeeded ? 'On track at your current pace.' : `Save ${formatCurrency(dailyNeeded - pace)} more a day to reach it in time.`}
+                            </dd>
+                          </>
+                        )}
+                      </dl>
+                    );
+                  })()}
+
+                  <DialogFooter className="gap-2 pt-2">
+                    <Button type="button" variant="secondary" onClick={() => setIsDialogOpen(false)}>Cancel</Button>
+                    <Button type="submit">{editingGoal ? 'Save goal' : 'Create goal'}</Button>
+                  </DialogFooter>
                 </form>
               </DialogContent>
             </Dialog>
@@ -436,14 +379,20 @@ export default function GoalsManager({ onDataChange }: GoalsManagerProps) {
       />
 
       <PageBody>
-        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+      {!loaded ? (
+        <div className="space-y-4" role="status" aria-label="Loading">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            {Array.from({ length: 3 }, (_, i) => <Skeleton key={i} className="h-28 rounded-lg" />)}
+          </div>
+          <Skeleton className="h-72 rounded-lg" />
+        </div>
+      ) : (<>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <Scorecard label="Active goals" value={String(activeGoals.length)} delta={<p className="text-xs text-muted-foreground">{completedGoals.length} completed, {pausedGoals.length} paused</p>} />
-          <Scorecard label="Saved" value={formatCurrency(totalSavedAmount)} delta={<p className="text-xs text-muted-foreground">of {formatCurrency(totalTargetAmount)}</p>} />
-          <Scorecard label="Overall progress" value={`${overallProgress.toFixed(1)}%`} delta={<Progress value={overallProgress} className="mt-1 h-1.5" />} />
+          <Scorecard label="Saved" value={formatCurrency(totalSavedAmount)} delta={<p className="text-xs text-muted-foreground">{overallProgress.toFixed(1)}% of {formatCurrency(totalTargetAmount)}</p>} />
           <Scorecard
-            label="Daily savings, last 30 days"
-            value={`${financialInsights.dailySavings < 0 ? '-' : ''}${formatCurrency(Math.abs(financialInsights.dailySavings))}`}
-            delta={<p className="text-xs text-muted-foreground">{financialInsights.dailySavings >= 0 ? 'Saved per day' : 'Overspent per day'}</p>}
+            label={`${financialInsights.dailySavings < 0 ? 'Overspent' : 'Saved'} per day, last 30 days`}
+            value={formatCurrency(Math.abs(financialInsights.dailySavings))}
           />
         </div>
 
@@ -578,6 +527,7 @@ export default function GoalsManager({ onDataChange }: GoalsManagerProps) {
             ))}
           </div>
         )}
+      </>)}
       </PageBody>
     </>
   );

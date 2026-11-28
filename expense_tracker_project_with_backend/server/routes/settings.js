@@ -4,6 +4,7 @@ const db = require('../config/database');
 const { authenticateToken } = require('../middleware/auth');
 const { calculateAccountBalance } = require('./accounts');
 const { recomputeLoan } = require('../lib/loanSync');
+const { cleanAvatar } = require('../lib/avatar');
 
 const router = express.Router();
 
@@ -291,6 +292,7 @@ router.post('/import', authenticateToken, (req, res) => {
       const lower = uName.toLowerCase();
 
       let targetUser = userByName.get(lower);
+      const avatar = cleanAvatar(u.avatar) || null;
       if (!targetUser) {
         const newUser = {
           id:         u.id || uuidv4(),
@@ -300,12 +302,16 @@ router.post('/import', authenticateToken, (req, res) => {
           phone:      u.phone || '',
           type:       u.type || 'personal',
           notes:      u.notes || '',
+          avatar,
           created_at: u.created_at || u.createdAt || now,
           updated_at: u.updated_at || u.updatedAt || now,
         };
         db.get('financial_users').push(newUser).value();
         userByName.set(lower, newUser);
         targetUser = newUser;
+      } else if (avatar && !targetUser.avatar) {
+        // Same person already here without a photo: take the photo from the backup.
+        db.get('financial_users').find({ id: targetUser.id, user_id: userId }).assign({ avatar }).value();
       }
       if (u.id) {
         userIdRemap.set(u.id, targetUser.id);

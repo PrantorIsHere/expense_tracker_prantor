@@ -85,17 +85,26 @@ function inkFor(hex: string) {
 export const initialsOf = (name: string) =>
   name.trim().split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase() || '?';
 
-/** Initials on a color picked from the name (or a record's own color), like ERP record avatars. */
-type AvatarSize = 'xs' | 'sm' | 'md' | 'lg';
+type AvatarSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl';
 const AVATAR_DIMS: Record<AvatarSize, string> = {
   xs: 'h-5 w-5 text-[9px]',
   sm: 'h-6 w-6 text-[10px]',
   md: 'h-8 w-8 text-xs',
   lg: 'h-10 w-10 text-sm',
+  xl: 'h-16 w-16 text-lg',
 };
 
-export function Avatar({ name, color, size = 'md', square }: { name: string; color?: string; size?: AvatarSize; square?: boolean }) {
+/** A person's photo, or initials on a color picked from the name (or a record's own color), like ERP record avatars. */
+export function Avatar({ name, color, size = 'md', square, src }: { name: string; color?: string; size?: AvatarSize; square?: boolean; src?: string | null }) {
   const dims = AVATAR_DIMS[size];
+  const [brokenSrc, setBrokenSrc] = useState<string | null>(null);
+  if (src && src !== brokenSrc) {
+    return (
+      <span className={cn('inline-flex shrink-0 overflow-hidden bg-muted ring-1 ring-black/5 dark:ring-white/10', square ? 'rounded-md' : 'rounded-full', dims)} aria-hidden>
+        <img src={src} alt="" draggable={false} className="h-full w-full object-cover" onError={() => setBrokenSrc(src)} />
+      </span>
+    );
+  }
   return (
     <span
       className={cn('inline-flex shrink-0 select-none items-center justify-center font-semibold', square ? 'rounded-md' : 'rounded-full', dims)}
@@ -103,6 +112,16 @@ export function Avatar({ name, color, size = 'md', square }: { name: string; col
       aria-hidden
     >
       {initialsOf(name)}
+    </span>
+  );
+}
+
+/** A person's photo (or initials) followed by their name, for tables and dropdowns. */
+export function PersonLabel({ name, src, size = 'xs', className }: { name: string; src?: string | null; size?: AvatarSize; className?: string }) {
+  return (
+    <span className={cn('flex items-center gap-2', className)}>
+      <Avatar name={name} src={src} size={size} />
+      {name}
     </span>
   );
 }
@@ -157,15 +176,7 @@ export const TX_TONE: Record<string, Tone> = {
   loan_repaid: 'orange',
 };
 
-export const TX_LABEL: Record<string, string> = {
-  income: 'Income',
-  expense: 'Expense',
-  transfer: 'Transfer',
-  loan_given: 'Loan given',
-  loan_taken: 'Loan taken',
-  loan_received: 'Loan repaid to you',
-  loan_repaid: 'Loan repaid by you',
-};
+export { TX_LABEL } from '@/lib/transactionLabels';
 
 /** Workflow steps with the current one highlighted (the ERP status bar). */
 export function StatusBar({ steps, current, className }: { steps: string[]; current: number; className?: string }) {

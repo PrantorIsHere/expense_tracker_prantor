@@ -1,47 +1,38 @@
 import { useState } from 'react';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Alert, AlertDescription } from '@/components/ui/alert';
 import { loginUser, registerUser } from '@/lib/auth';
 import { Session } from '@/types/auth';
-import { LogIn, UserPlus, DollarSign } from 'lucide-react';
 
 interface LoginPageProps {
   onAuthSuccess: (session: Session) => void;
 }
 
 export default function LoginPage({ onAuthSuccess }: LoginPageProps) {
+  const [tab, setTab] = useState<'login' | 'register'>('login');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [loginData, setLoginData] = useState({ username: '', password: '' });
+  const [registerData, setRegisterData] = useState({ name: '', username: '', email: '', password: '', confirmPassword: '' });
 
-  const [loginData, setLoginData] = useState({
-    username: '',
-    password: ''
-  });
-
-  const [registerData, setRegisterData] = useState({
-    username: '',
-    email: '',
-    password: '',
-    confirmPassword: '',
-    firstName: '',
-    lastName: ''
-  });
+  const switchTab = (value: string) => {
+    setTab(value as 'login' | 'register');
+    setError('');
+    setSuccess('');
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsLoading(true);
     setError('');
-
     try {
       const session = await loginUser(loginData.username, loginData.password);
       onAuthSuccess(session);
-    } catch (error) {
-      setError(error instanceof Error ? error.message : 'Login failed');
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : 'Could not sign in. Check your username and password.');
     } finally {
       setIsLoading(false);
     }
@@ -49,211 +40,104 @@ export default function LoginPage({ onAuthSuccess }: LoginPageProps) {
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
-    setIsLoading(true);
     setError('');
     setSuccess('');
 
-    // Validation
-    if (registerData.password !== registerData.confirmPassword) {
-      setError('Passwords do not match');
-      setIsLoading(false);
-      return;
-    }
+    if (!registerData.username.trim()) return setError('Enter a username.');
+    if (!registerData.email.trim()) return setError('Enter an email.');
+    if (registerData.password.length < 6) return setError('Use at least 6 characters for the password.');
+    if (registerData.password !== registerData.confirmPassword) return setError('The passwords do not match.');
 
-    if (registerData.password.length < 6) {
-      setError('Password must be at least 6 characters long');
-      setIsLoading(false);
-      return;
-    }
-
-    if (!registerData.username.trim()) {
-      setError('Username is required');
-      setIsLoading(false);
-      return;
-    }
-
-    if (!registerData.email.trim()) {
-      setError('Email is required');
-      setIsLoading(false);
-      return;
-    }
-
+    setIsLoading(true);
     try {
-      await registerUser(registerData.username, registerData.email, registerData.password);
-      setSuccess('Account created successfully! You can now log in.');
-      setRegisterData({
-        username: '',
-        email: '',
-        password: '',
-        confirmPassword: '',
-        firstName: '',
-        lastName: ''
-      });
-    } catch (error) {
-      setError(error instanceof Error ? error.message : 'Registration failed');
+      const username = registerData.username.trim();
+      await registerUser(username, registerData.email.trim(), registerData.password, 'user', registerData.name.trim() || undefined);
+      setRegisterData({ name: '', username: '', email: '', password: '', confirmPassword: '' });
+      setLoginData({ username, password: '' });
+      setTab('login');
+      setSuccess('Account created. Sign in with your new password.');
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : 'Could not create the account.');
     } finally {
       setIsLoading(false);
     }
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-page p-4">
-      <div className="w-full max-w-md">
-        <div className="text-center mb-8">
-          <h1 className="text-2xl font-semibold text-foreground">Expense Tracker</h1>
+    <div className="flex min-h-screen flex-col bg-page">
+      <header className="flex h-12 items-center bg-navbar px-4 text-navbar-foreground shadow-sm">
+        <span className="text-[15px] font-semibold">Expense Tracker</span>
+      </header>
+
+      <main className="flex flex-1 items-start justify-center p-4 pt-[10vh]">
+        <div className="w-full max-w-sm overflow-hidden rounded-lg border bg-card shadow-sm">
+          <Tabs value={tab} onValueChange={switchTab}>
+            <TabsList className="grid w-full grid-cols-2 px-3 pt-3">
+              <TabsTrigger value="login">Sign in</TabsTrigger>
+              <TabsTrigger value="register">Create account</TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="login" className="mt-0">
+              <form onSubmit={handleLogin} className="space-y-4 p-5">
+                <div>
+                  <Label htmlFor="username">Username</Label>
+                  <Input id="username" autoComplete="username" autoFocus required value={loginData.username}
+                    onChange={(e) => setLoginData({ ...loginData, username: e.target.value })} />
+                </div>
+                <div>
+                  <Label htmlFor="password">Password</Label>
+                  <Input id="password" type="password" autoComplete="current-password" required value={loginData.password}
+                    onChange={(e) => setLoginData({ ...loginData, password: e.target.value })} />
+                </div>
+                {success && <p className="text-sm text-green-700 dark:text-green-400" role="status">{success}</p>}
+                {error && <p className="text-sm text-red-600 dark:text-red-400" role="alert">{error}</p>}
+                <Button type="submit" className="w-full" disabled={isLoading}>
+                  {isLoading ? 'Signing in…' : 'Sign in'}
+                </Button>
+              </form>
+            </TabsContent>
+
+            <TabsContent value="register" className="mt-0">
+              <form onSubmit={handleRegister} className="space-y-4 p-5">
+                <div>
+                  <Label htmlFor="regName">Name</Label>
+                  <Input id="regName" autoComplete="name" placeholder="Optional" value={registerData.name}
+                    onChange={(e) => setRegisterData({ ...registerData, name: e.target.value })} />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <Label htmlFor="regUsername">Username</Label>
+                    <Input id="regUsername" autoComplete="username" required value={registerData.username}
+                      onChange={(e) => setRegisterData({ ...registerData, username: e.target.value })} />
+                  </div>
+                  <div>
+                    <Label htmlFor="email">Email</Label>
+                    <Input id="email" type="email" autoComplete="email" required value={registerData.email}
+                      onChange={(e) => setRegisterData({ ...registerData, email: e.target.value })} />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <Label htmlFor="regPassword">Password</Label>
+                    <Input id="regPassword" type="password" autoComplete="new-password" required value={registerData.password}
+                      onChange={(e) => setRegisterData({ ...registerData, password: e.target.value })} />
+                  </div>
+                  <div>
+                    <Label htmlFor="confirmPassword">Confirm password</Label>
+                    <Input id="confirmPassword" type="password" autoComplete="new-password" required value={registerData.confirmPassword}
+                      onChange={(e) => setRegisterData({ ...registerData, confirmPassword: e.target.value })} />
+                  </div>
+                </div>
+                <p className="text-xs text-muted-foreground">At least 6 characters.</p>
+                {error && <p className="text-sm text-red-600 dark:text-red-400" role="alert">{error}</p>}
+                <Button type="submit" className="w-full" disabled={isLoading}>
+                  {isLoading ? 'Creating account…' : 'Create account'}
+                </Button>
+              </form>
+            </TabsContent>
+          </Tabs>
         </div>
-
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-center">Welcome</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <Tabs defaultValue="login" className="w-full">
-              <TabsList className="grid w-full grid-cols-2">
-                <TabsTrigger value="login">Login</TabsTrigger>
-                <TabsTrigger value="register">Register</TabsTrigger>
-              </TabsList>
-              
-              <TabsContent value="login">
-                <form onSubmit={handleLogin} className="space-y-4">
-                  <div>
-                    <Label htmlFor="username">Username</Label>
-                    <Input
-                      id="username"
-                      type="text"
-                      value={loginData.username}
-                      onChange={(e) => setLoginData({ ...loginData, username: e.target.value })}
-                      placeholder="Enter your username"
-                      required
-                    />
-                  </div>
-                  
-                  <div>
-                    <Label htmlFor="password">Password</Label>
-                    <Input
-                      id="password"
-                      type="password"
-                      value={loginData.password}
-                      onChange={(e) => setLoginData({ ...loginData, password: e.target.value })}
-                      placeholder="Enter your password"
-                      required
-                    />
-                  </div>
-
-                  {error && (
-                    <Alert variant="destructive">
-                      <AlertDescription>{error}</AlertDescription>
-                    </Alert>
-                  )}
-
-                  {success && (
-                    <Alert>
-                      <AlertDescription>{success}</AlertDescription>
-                    </Alert>
-                  )}
-
-                  <Button type="submit" className="w-full" disabled={isLoading}>
-                    <LogIn className="mr-2 h-4 w-4" />
-                    {isLoading ? 'Logging in...' : 'Login'}
-                  </Button>
-                </form>
-              </TabsContent>
-              
-              <TabsContent value="register">
-                <form onSubmit={handleRegister} className="space-y-4">
-                  <div className="grid grid-cols-2 gap-4">
-                    <div>
-                      <Label htmlFor="firstName">First Name</Label>
-                      <Input
-                        id="firstName"
-                        type="text"
-                        value={registerData.firstName}
-                        onChange={(e) => setRegisterData({ ...registerData, firstName: e.target.value })}
-                        placeholder="First name"
-                      />
-                    </div>
-                    <div>
-                      <Label htmlFor="lastName">Last Name</Label>
-                      <Input
-                        id="lastName"
-                        type="text"
-                        value={registerData.lastName}
-                        onChange={(e) => setRegisterData({ ...registerData, lastName: e.target.value })}
-                        placeholder="Last name"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <Label htmlFor="regUsername">Username *</Label>
-                    <Input
-                      id="regUsername"
-                      type="text"
-                      value={registerData.username}
-                      onChange={(e) => setRegisterData({ ...registerData, username: e.target.value })}
-                      placeholder="Choose a username"
-                      required
-                    />
-                  </div>
-                  
-                  <div>
-                    <Label htmlFor="email">Email *</Label>
-                    <Input
-                      id="email"
-                      type="email"
-                      value={registerData.email}
-                      onChange={(e) => setRegisterData({ ...registerData, email: e.target.value })}
-                      placeholder="Enter your email"
-                      required
-                    />
-                  </div>
-                  
-                  <div>
-                    <Label htmlFor="regPassword">Password *</Label>
-                    <Input
-                      id="regPassword"
-                      type="password"
-                      value={registerData.password}
-                      onChange={(e) => setRegisterData({ ...registerData, password: e.target.value })}
-                      placeholder="Choose a password (min 6 chars)"
-                      required
-                    />
-                  </div>
-                  
-                  <div>
-                    <Label htmlFor="confirmPassword">Confirm Password *</Label>
-                    <Input
-                      id="confirmPassword"
-                      type="password"
-                      value={registerData.confirmPassword}
-                      onChange={(e) => setRegisterData({ ...registerData, confirmPassword: e.target.value })}
-                      placeholder="Confirm your password"
-                      required
-                    />
-                  </div>
-
-                  {error && (
-                    <Alert variant="destructive">
-                      <AlertDescription>{error}</AlertDescription>
-                    </Alert>
-                  )}
-
-                  {success && (
-                    <Alert>
-                      <AlertDescription>{success}</AlertDescription>
-                    </Alert>
-                  )}
-
-                  <Button type="submit" className="w-full" disabled={isLoading}>
-                    <UserPlus className="mr-2 h-4 w-4" />
-                    {isLoading ? 'Creating Account...' : 'Create Account'}
-                  </Button>
-                </form>
-              </TabsContent>
-            </Tabs>
-          </CardContent>
-        </Card>
-      </div>
+      </main>
     </div>
   );
 }

@@ -4,6 +4,8 @@ export interface User {
   type?: 'Office' | 'Friend' | 'Family' | 'Client';
   email?: string;
   phone?: string;
+  /** Small square photo as a data URL; initials are shown when there is none. */
+  avatar?: string | null;
   createdAt: string;
   updatedAt?: string;
 }

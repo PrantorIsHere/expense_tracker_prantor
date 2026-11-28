@@ -98,6 +98,25 @@
 }
 
 @layer base {
+  /* High contrast (Settings > Appearance): darker secondary text, stronger borders */
+  .contrast-high {
+    --foreground: 220 30% 8%;
+    --muted-foreground: 220 14% 28%;
+    --border: 220 12% 62%;
+    --input: 220 12% 52%;
+    --page: 220 14% 92%;
+  }
+
+  .dark.contrast-high {
+    --foreground: 0 0% 100%;
+    --muted-foreground: 216 18% 84%;
+    --border: 220 12% 42%;
+    --input: 220 12% 50%;
+    --page: 220 30% 4%;
+  }
+}
+
+@layer base {
   * {
     @apply border-border;
   }

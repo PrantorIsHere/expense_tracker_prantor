@@ -13,7 +13,10 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import DatePicker from '@/components/DatePicker';
-import { AccountAvatar, Avatar, ControlPanel, GroupHeaderRows, PageBody, Sheet, StatusBar, Tag } from '@/components/erp';
+import { confirmAction } from '@/components/ConfirmDialog';
+import { Skeleton } from '@/components/ui/skeleton';
+import { toast } from 'sonner';
+import { AccountAvatar, Avatar, ControlPanel, GroupHeaderRows, PageBody, PersonLabel, Sheet, StatusBar, Tag } from '@/components/erp';
 import { apiClient } from '@/lib/api';
 import { getUsers, getAccounts, getCategories, formatCurrency } from '@/lib/storage';
 import { createDhakaTimestamp, formatDateDhaka } from '@/lib/dhakaTime';
@@ -59,6 +62,7 @@ export default function LoansManager({ onDataChange }: LoansManagerProps) {
   // Groups expanded in the list view; settled loans start collapsed
   const [expanded, setExpanded] = useState<Set<string>>(new Set(['given', 'taken']));
   const [categories, setCategories] = useState<Category[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterType, setFilterType] = useState('all');
@@ -115,6 +119,8 @@ export default function LoansManager({ onDataChange }: LoansManagerProps) {
       setCategories(cats as Category[]);
     } catch (e) {
       console.error('LoansManager loadData error', e);
+    } finally {
+      setLoaded(true);
     }
   };
 
@@ -135,14 +141,14 @@ export default function LoansManager({ onDataChange }: LoansManagerProps) {
     e.preventDefault();
 
     if (!formData.userId || !formData.amount) {
-      alert('Select a person and enter an amount.');
+      toast.error('Choose a person and enter an amount.');
       return;
     }
 
     // person = the name of the selected financial user
     const selectedUser = users.find(u => u.id === formData.userId);
     if (!selectedUser) {
-      alert('Selected user not found');
+      toast.error('That person no longer exists. Choose another one.');
       return;
     }
 
@@ -160,12 +166,15 @@ export default function LoansManager({ onDataChange }: LoansManagerProps) {
         financial_user_id:  selectedUser.id,
       });
 
+      toast.success(formData.type === 'given'
+        ? `Loan of ${formatCurrency(parseFloat(formData.amount))} to ${selectedUser.name} added`
+        : `Loan of ${formatCurrency(parseFloat(formData.amount))} from ${selectedUser.name} added`);
       await loadData();
       onDataChange();
       setIsDialogOpen(false);
       resetForm();
     } catch (err) {
-      alert(`Failed to create loan: ${(err as Error).message}`);
+      toast.error(`Could not add the loan: ${(err as Error).message}`);
     }
   };
 
@@ -191,13 +200,13 @@ export default function LoansManager({ onDataChange }: LoansManagerProps) {
     if (!repayingLoan) return;
 
     if (!repayFormData.accountId) {
-      alert('Select the account the repayment goes through.');
+      toast.error('Choose the account the repayment goes through.');
       return;
     }
 
     const repayAmt = parseFloat(repayFormData.amount);
     if (isNaN(repayAmt) || repayAmt <= 0) {
-      alert('Enter a repayment amount greater than 0.');
+      toast.error('Enter an amount greater than 0.');
       return;
     }
 
@@ -210,12 +219,13 @@ export default function LoansManager({ onDataChange }: LoansManagerProps) {
         notes: repayFormData.notes,
       });
 
+      toast.success(`Repayment of ${formatCurrency(repayAmt)} recorded`);
       await loadData();
       onDataChange();
       setIsRepayDialogOpen(false);
       setRepayingLoan(null);
     } catch (err) {
-      alert(`Failed to record loan repayment: ${(err as Error).message}`);
+      toast.error(`Could not record the repayment: ${(err as Error).message}`);
     } finally {
       setRepaySubmitting(false);
     }
@@ -230,7 +240,7 @@ export default function LoansManager({ onDataChange }: LoansManagerProps) {
     setForgiveFormData({
       categoryId: forgivenCat ? forgivenCat.id : (categories[0]?.id || ''),
       date: todayKey(),
-      notes: `Forgiven loan to ${personName} (walked over)`,
+      notes: `Forgave the loan to ${personName}`,
     });
     setIsForgiveDialogOpen(true);
   };
@@ -247,26 +257,34 @@ export default function LoansManager({ onDataChange }: LoansManagerProps) {
         notes: forgiveFormData.notes,
       });
 
+      toast.success('Loan forgiven and recorded as an expense');
       await loadData();
       onDataChange();
       setIsForgiveDialogOpen(false);
       setForgivingLoan(null);
     } catch (err) {
-      alert(`Failed to forgive loan: ${(err as Error).message}`);
+      toast.error(`Could not forgive the loan: ${(err as Error).message}`);
     } finally {
       setForgiveSubmitting(false);
     }
   };
 
   const handleDeleteLoan = async (loanId: string) => {
-    if (confirm('Delete this loan? Its linked transactions (the loan itself, repayments and any write-off) are deleted too, so account balances change to match.')) {
-      try {
-        await apiClient.deleteLoan(loanId);
-        await loadData();
-        onDataChange();
-      } catch (err) {
-        alert(`Failed to delete loan: ${(err as Error).message}`);
-      }
+    const loan = loans.find(l => l.id === loanId);
+    const ok = await confirmAction({
+      title: `Delete the loan${loan?.person ? ` with ${loan.person}` : ''}?`,
+      description: 'Its linked transactions (the loan itself, repayments and any write-off) are deleted too, so account balances change to match.',
+      confirmLabel: 'Delete loan',
+      destructive: true,
+    });
+    if (!ok) return;
+    try {
+      await apiClient.deleteLoan(loanId);
+      toast.success('Loan deleted');
+      await loadData();
+      onDataChange();
+    } catch (err) {
+      toast.error(`Could not delete the loan: ${(err as Error).message}`);
     }
   };
 
@@ -303,6 +321,12 @@ export default function LoansManager({ onDataChange }: LoansManagerProps) {
   // ── Derived data ──────────────────────────────────────────────────────────
   const today = todayKey();
   const personOf = (loan: ServerLoan) => loan.person || users.find(u => u.id === loan.userId || u.id === loan.user_id)?.name || 'Contact';
+  /** Loans keep the person's name, so the photo is found by name (or by id on old loans). */
+  const photoOf = (loan: ServerLoan) => {
+    const name = loan.person?.trim().toLowerCase();
+    const person = (name && users.find(u => u.name.trim().toLowerCase() === name)) || users.find(u => u.id === loan.userId);
+    return person?.avatar ?? null;
+  };
   const remainingOf = (loan: ServerLoan) => loanRemaining(loan as unknown as Parameters<typeof loanRemaining>[0]);
   const isOverdue = (loan: ServerLoan) => !!loan.due_date && isLoanOpen(loan) && dayKeyOf(loan.due_date) < today;
   const isSettled = (loan: ServerLoan) => !isLoanOpen(loan);
@@ -442,6 +466,14 @@ export default function LoansManager({ onDataChange }: LoansManagerProps) {
       </ControlPanel>
 
       <PageBody>
+      {!loaded ? (
+        <div className="space-y-4" role="status" aria-label="Loading">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            {Array.from({ length: 3 }, (_, i) => <Skeleton key={i} className="h-28 rounded-lg" />)}
+          </div>
+          <Skeleton className="h-72 rounded-lg" />
+        </div>
+      ) : (<>
         {/* Receivables, payables, net */}
         <section className="grid grid-cols-1 overflow-hidden rounded-lg border bg-card md:grid-cols-[1fr_1fr_minmax(0,0.8fr)] md:divide-x" aria-label="Loan summary">
           {([
@@ -537,7 +569,7 @@ export default function LoansManager({ onDataChange }: LoansManagerProps) {
                           <TableRow key={loan.id} className={isSettled(loan) ? 'text-muted-foreground' : undefined}>
                             <TableCell className="pl-4">
                               <div className="flex items-center gap-2.5">
-                                <Avatar name={person} size="sm" />
+                                <Avatar name={person} src={photoOf(loan)} size="sm" />
                                 <div className="min-w-0">
                                   <p className="truncate font-medium text-foreground">{person}</p>
                                   {loan.description && <p className="truncate text-xs text-muted-foreground">{loan.description}</p>}
@@ -582,7 +614,7 @@ export default function LoansManager({ onDataChange }: LoansManagerProps) {
                     return (
                       <article key={loan.id} className="rounded-md border bg-card p-3 shadow-sm">
                         <div className="flex items-start gap-2.5">
-                          <Avatar name={person} />
+                          <Avatar name={person} src={photoOf(loan)} />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-start justify-between gap-2">
                               <h3 className="truncate text-sm font-semibold">{person}</h3>
@@ -617,6 +649,7 @@ export default function LoansManager({ onDataChange }: LoansManagerProps) {
             ))}
           </div>
         )}
+      </>)}
       </PageBody>
 
       {/* New loan */}
@@ -648,7 +681,7 @@ export default function LoansManager({ onDataChange }: LoansManagerProps) {
                   <SelectTrigger id="loanPerson"><SelectValue placeholder="Select a person" /></SelectTrigger>
                   <SelectContent>
                     {users.length > 0
-                      ? users.map(user => <SelectItem key={user.id} value={user.id}>{user.name}</SelectItem>)
+                      ? users.map(user => <SelectItem key={user.id} value={user.id}><PersonLabel name={user.name} src={user.avatar} /></SelectItem>)
                       : <div className="p-2 text-sm text-muted-foreground">Add people in the Users tab first.</div>}
                   </SelectContent>
                 </Select>

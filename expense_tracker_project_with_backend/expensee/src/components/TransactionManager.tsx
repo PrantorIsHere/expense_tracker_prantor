@@ -4,11 +4,14 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { getUsers, getCategories, getAccounts, generateVoucherId, formatCurrency } from '@/lib/storage';
 import { apiClient } from '@/lib/api';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { downloadExcel } from '@/lib/reportWorkbook';
+import { statementReport, voucherReport } from '@/lib/reportData';
 import { downloadVoucher } from '@/lib/voucherGenerator';
 import { downloadStatementPDF } from '@/lib/monthlyStatementPDF';
 import { createStatementPeriod, selectStatementTransactions } from '@/lib/statementPeriod';
@@ -21,7 +24,12 @@ import {
 import { RANGE_PRESETS, type DayRange, formatDayRange, inRange } from '@/lib/dateRange';
 import { summarize, txMeta } from '@/lib/finance';
 import DateRangePicker from '@/components/DateRangePicker';
-import { AccountAvatar, Avatar, ControlPanel, GroupHeaderRows, PageBody, Pager, Sheet, Tag, TX_LABEL, TX_TONE } from '@/components/erp';
+import DatePicker from '@/components/DatePicker';
+import { confirmAction } from '@/components/ConfirmDialog';
+import { Skeleton } from '@/components/ui/skeleton';
+import { toast } from 'sonner';
+import { listJoin } from '@/lib/text';
+import { AccountAvatar, Avatar, ControlPanel, GroupHeaderRows, PageBody, Pager, PersonLabel, Sheet, Tag, TX_LABEL, TX_TONE } from '@/components/erp';
 import { Transaction, User, Category, Account } from '@/components/types';
 import { ArrowRight, ChevronRight, Download, Edit, FileText, Filter, Layers, Plus, Search, Trash2, X } from 'lucide-react';
 
@@ -54,6 +62,7 @@ export default function TransactionManager({ onDataChange, initialAccountId, ope
   const [groupBy, setGroupBy] = useState<'none' | 'type' | 'category' | 'account' | 'user' | 'month'>('none');
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [loaded, setLoaded] = useState(false);
+  const [saving, setSaving] = useState(false);
   const openedOnMount = useRef(false);
 
   // Statement export is independent of table search, filters and pagination.
@@ -152,11 +161,18 @@ export default function TransactionManager({ onDataChange, initialAccountId, ope
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     
-    if (!formData.title || !formData.amount || !formData.categoryId || !formData.userId) {
-      alert('Please fill in all required fields');
+    const missing = [
+      !formData.title.trim() && 'title',
+      !formData.amount && 'amount',
+      !formData.categoryId && 'category',
+      !formData.userId && 'user',
+    ].filter(Boolean);
+    if (missing.length) {
+      toast.error(`Add the ${listJoin(missing as string[])}.`);
       return;
     }
 
+    setSaving(true);
     try {
       const txDate = createDhakaTimestamp(formData.date);
       const payload = {
@@ -172,11 +188,13 @@ export default function TransactionManager({ onDataChange, initialAccountId, ope
 
       if (editingTransaction) {
         await apiClient.updateTransaction(editingTransaction.id, payload);
+        toast.success(`${editingTransaction.voucherId} saved`);
       } else {
-        // Generate exactly once on save — no wasted counter slots
+        // Generate exactly once on save, so no counter numbers are wasted
         const vId = await generateVoucherId();
-        setPreviewVoucherId(vId);  // show it briefly before dialog closes
+        setPreviewVoucherId(vId);
         await apiClient.createTransaction({ ...payload, voucher_id: vId });
+        toast.success(`${vId} added`, { description: `${formData.title.trim()}, ${formatCurrency(parseFloat(formData.amount))}` });
       }
 
       await loadData();
@@ -184,7 +202,9 @@ export default function TransactionManager({ onDataChange, initialAccountId, ope
       setIsDialogOpen(false);
       resetForm();
     } catch (err) {
-      alert(`Failed to save transaction: ${(err as Error).message}`);
+      toast.error(`Could not save the transaction: ${(err as Error).message}`);
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -204,19 +224,25 @@ export default function TransactionManager({ onDataChange, initialAccountId, ope
     setIsDialogOpen(true);
   };
 
-  const handleDelete = async (id: string) => {
-    if (confirm('Are you sure you want to delete this transaction?')) {
-      try {
-        await apiClient.deleteTransaction(id);
-        await loadData();
-        onDataChange();
-      } catch (err) {
-        alert(`Failed to delete transaction: ${(err as Error).message}`);
-      }
+  const handleDelete = async (transaction: Transaction) => {
+    const ok = await confirmAction({
+      title: `Delete “${transaction.title}”?`,
+      description: `${transaction.voucherId}, ${formatCurrency(transaction.amount)}. Account balances update to match.`,
+      confirmLabel: 'Delete',
+      destructive: true,
+    });
+    if (!ok) return;
+    try {
+      await apiClient.deleteTransaction(transaction.id);
+      toast.success(`${transaction.voucherId} deleted`);
+      await loadData();
+      onDataChange();
+    } catch (err) {
+      toast.error(`Could not delete the transaction: ${(err as Error).message}`);
     }
   };
 
-  const handleDownloadVoucher = (transaction: Transaction) => {
+  const handleDownloadVoucher = (transaction: Transaction, format: 'pdf' | 'excel') => {
     const user = users.find(u => u.id === transaction.userId)
       || users.find(u => transaction.userName && u.name.toLowerCase() === transaction.userName.toLowerCase())
       || (transaction.userName ? { id: transaction.userId || 'user', name: transaction.userName, createdAt: '' } : undefined);
@@ -228,20 +254,26 @@ export default function TransactionManager({ onDataChange, initialAccountId, ope
         color: transaction.categoryColor || '#6B7280',
         createdAt: new Date().toISOString(),
       };
-    
-    if (user) {
-      downloadVoucher(transaction, user, category);
-    }
+
+    // Transfers and other entries without a person still get a voucher; the payee shows as empty.
+    if (format === 'excel') return downloadExcel(voucherReport(transaction, user, category));
+    downloadVoucher(transaction, user, category);
   };
 
   const statementPeriod = createStatementPeriod(statementRange.start, statementRange.end);
   const statementTransactions = selectStatementTransactions(transactions, statementPeriod);
 
-  const handleDownloadStatement = () => {
+  const handleDownloadStatement = async (format: 'pdf' | 'excel') => {
     try {
-      downloadStatementPDF(statementTransactions, users, categories, statementPeriod);
+      if (format === 'excel') {
+        const saved = await downloadExcel(statementReport(statementTransactions, users, categories, statementPeriod));
+        if (!saved) return;
+      } else {
+        downloadStatementPDF(statementTransactions, users, categories, statementPeriod);
+      }
+      toast.success('Statement downloaded', { description: formatDayRange(statementRange) });
     } catch (error) {
-      alert(error instanceof Error ? error.message : 'Unable to generate statement PDF. Please try again.');
+      toast.error(error instanceof Error ? error.message : 'Could not create the statement. Try again.');
     }
   };
 
@@ -342,7 +374,7 @@ export default function TransactionManager({ onDataChange, initialAccountId, ope
     const meta = txMeta(transaction.type);
     const who = user?.name || transaction.userName || 'Unknown';
     return (
-      <TableRow key={transaction.id} className="group">
+      <TableRow key={transaction.id} className="group cursor-pointer" onClick={() => handleEdit(transaction)}>
         <TableCell className="whitespace-nowrap pl-4 tabular-nums text-muted-foreground">{formatDateDhaka(transaction.date)}</TableCell>
         <TableCell className="hidden whitespace-nowrap font-mono text-xs text-muted-foreground sm:table-cell">{transaction.voucherId}</TableCell>
         <TableCell>
@@ -374,20 +406,28 @@ export default function TransactionManager({ onDataChange, initialAccountId, ope
           )}
         </TableCell>
         <TableCell className="hidden lg:table-cell">
-          <span className="flex items-center gap-2 whitespace-nowrap"><Avatar name={who} size="sm" />{who}</span>
+          <span className="flex items-center gap-2 whitespace-nowrap"><Avatar name={who} src={user?.avatar} size="sm" />{who}</span>
         </TableCell>
         <TableCell className={`whitespace-nowrap text-right font-semibold tabular-nums ${meta.text}`}>
           {meta.prefix}{formatCurrency(transaction.amount)}
         </TableCell>
         <TableCell className="pr-3">
           <div className="flex justify-end gap-0.5 opacity-70 group-hover:opacity-100">
-            <Button size="icon" variant="ghost" className="h-8 w-8" onClick={() => handleDownloadVoucher(transaction)} aria-label={`Download voucher ${transaction.voucherId}`}>
-              <Download className="h-4 w-4" />
-            </Button>
-            <Button size="icon" variant="ghost" className="h-8 w-8" onClick={() => handleEdit(transaction)} aria-label={`Edit ${transaction.title}`}>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button size="icon" variant="ghost" className="h-8 w-8" onClick={e => e.stopPropagation()} aria-label={`Download voucher ${transaction.voucherId}`} title="Download voucher">
+                  <Download className="h-4 w-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" onClick={e => e.stopPropagation()}>
+                <DropdownMenuItem onSelect={() => handleDownloadVoucher(transaction, 'pdf')}>Voucher (PDF)</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => handleDownloadVoucher(transaction, 'excel')}>Voucher (Excel)</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <Button size="icon" variant="ghost" className="h-8 w-8" onClick={(e) => { e.stopPropagation(); handleEdit(transaction); }} aria-label={`Edit ${transaction.title}`} title="Edit">
               <Edit className="h-4 w-4" />
             </Button>
-            <Button size="icon" variant="ghost" className="h-8 w-8 text-red-600 hover:text-red-700 dark:text-red-400" onClick={() => handleDelete(transaction.id)} aria-label={`Delete ${transaction.title}`}>
+            <Button size="icon" variant="ghost" className="h-8 w-8 text-red-600 hover:text-red-700 dark:text-red-400" onClick={(e) => { e.stopPropagation(); handleDelete(transaction); }} aria-label={`Delete ${transaction.title}`} title="Delete">
               <Trash2 className="h-4 w-4" />
             </Button>
           </div>
@@ -417,191 +457,118 @@ export default function TransactionManager({ onDataChange, initialAccountId, ope
                   New
                 </Button>
               </DialogTrigger>
-              <DialogContent className="max-w-md">
+              <DialogContent className="max-w-lg">
                 <DialogHeader>
-                  <DialogTitle>{editingTransaction ? 'Edit transaction' : 'New transaction'}</DialogTitle>
+                  <DialogTitle>
+                    {editingTransaction ? 'Edit transaction' : 'New transaction'}
+                    {editingTransaction && <>{' '}<span className="ml-1 font-mono text-sm font-normal text-muted-foreground">{editingTransaction.voucherId}</span></>}
+                  </DialogTitle>
                 </DialogHeader>
                   <form onSubmit={handleSubmit} className="space-y-4">
-                        {/* Voucher ID — shown as preview (edit) or placeholder (new) */}
-                        <div>
-                          <Label htmlFor="voucherId">Voucher ID</Label>
-                          <Input
-                            id="voucherId"
-                            value={editingTransaction ? editingTransaction.voucherId : previewVoucherId}
-                            readOnly
-                            placeholder="Assigned on save"
-                            className="font-mono text-sm bg-muted cursor-default select-all"
-                          />
-                        </div>
-                        <div>
-                          <Label htmlFor="title">Title *</Label>
-                          <Input
-                            id="title"
-                            value={formData.title}
-                            onChange={(e) => setFormData({ ...formData, title: e.target.value })}
-                            placeholder="Transaction title"
-                            required
-                          />
-                        </div>
+                    <div>
+                      <Label htmlFor="title">Title</Label>
+                      <Input id="title" value={formData.title} autoFocus
+                        onChange={(e) => setFormData({ ...formData, title: e.target.value })} />
+                    </div>
 
-                        <div>
-                          <Label htmlFor="description">Description</Label>
-                          <Textarea
-                            id="description"
-                            value={formData.description}
-                            onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                            placeholder="Optional description"
-                          />
-                        </div>
+                    <div className="grid grid-cols-2 gap-4">
+                      <div>
+                        <Label htmlFor="amount">Amount</Label>
+                        <Input id="amount" type="number" inputMode="decimal" step="0.01" min="0" value={formData.amount}
+                          onChange={(e) => setFormData({ ...formData, amount: e.target.value })} />
+                      </div>
+                      <div>
+                        <Label htmlFor="date">Date</Label>
+                        <DatePicker id="date" value={formData.date}
+                          onChange={(v) => setFormData({ ...formData, date: v || getDhakaDateInputValue() })} />
+                      </div>
+                    </div>
 
-                        <div className="grid grid-cols-2 gap-4">
-                          <div>
-                            <Label htmlFor="amount">Amount *</Label>
-                            <Input
-                              id="amount"
-                              type="number"
-                              step="0.01"
-                              value={formData.amount}
-                              onChange={(e) => setFormData({ ...formData, amount: e.target.value })}
-                              placeholder="0.00"
-                              required
-                            />
-                          </div>
+                    <div className="grid grid-cols-2 gap-4">
+                      <div>
+                        <Label htmlFor="type">Type</Label>
+                        <Select
+                          value={formData.type}
+                          onValueChange={(value: 'income' | 'expense' | 'loan_given' | 'loan_taken') => setFormData({ ...formData, type: value, categoryId: '' })}
+                        >
+                          <SelectTrigger id="type"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="expense">Expense</SelectItem>
+                            <SelectItem value="income">Income</SelectItem>
+                            <SelectItem value="loan_given">Loan given</SelectItem>
+                            <SelectItem value="loan_taken">Loan taken</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div>
+                        <Label htmlFor="category">Category</Label>
+                        <Select value={formData.categoryId} onValueChange={(value) => setFormData({ ...formData, categoryId: value })}>
+                          <SelectTrigger id="category"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            {categories.map((category) => (
+                              <SelectItem key={category.id} value={category.id}>
+                                <span className="flex items-center gap-2">
+                                  <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: category.color }} aria-hidden />
+                                  {category.name}
+                                </span>
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        {categories.length === 0 && <p className="mt-1 text-xs text-muted-foreground">Add a category in Settings first.</p>}
+                      </div>
+                    </div>
 
-                          <div>
-                            <Label htmlFor="date">Date *</Label>
-                            <Input
-                              id="date"
-                              type="date"
-                              value={formData.date}
-                              onChange={(e) => setFormData({ ...formData, date: e.target.value })}
-                              required
-                            />
-                          </div>
-                        </div>
+                    <div className="grid grid-cols-2 gap-4">
+                      <div>
+                        <Label htmlFor="user">User</Label>
+                        <Select value={formData.userId} onValueChange={(value) => setFormData({ ...formData, userId: value })}>
+                          <SelectTrigger id="user"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            {users.map((user) => (
+                              <SelectItem key={user.id} value={user.id}><PersonLabel name={user.name} src={user.avatar} /></SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        {users.length === 0 && <p className="mt-1 text-xs text-muted-foreground">Add a person in Users first.</p>}
+                      </div>
+                      <div>
+                        <Label htmlFor="account">Account</Label>
+                        <Select value={formData.accountId} onValueChange={(value) => setFormData({ ...formData, accountId: value })}>
+                          <SelectTrigger id="account"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            {accounts.map((acc) => (
+                              <SelectItem key={acc.id} value={acc.id}>
+                                <span className="flex w-full items-center gap-2">
+                                  <AccountAvatar name={acc.name} bankName={acc.bankName} color={acc.color} size="xs" />
+                                  <span>{acc.name}</span>
+                                  <span className={`ml-auto pl-3 text-xs tabular-nums ${(acc.currentBalance ?? 0) < 0 ? 'text-red-600 dark:text-red-400' : 'text-muted-foreground'}`}>
+                                    {formatCurrency(acc.currentBalance ?? 0)}
+                                  </span>
+                                </span>
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {accounts.length === 0 ? 'No accounts yet.' : "Saving updates this account's balance."}
+                        </p>
+                      </div>
+                    </div>
 
-                        <div>
-                          <Label htmlFor="type">Type *</Label>
-                          <Select 
-                            value={formData.type} 
-                            onValueChange={(value: 'income' | 'expense' | 'loan_given' | 'loan_taken') => setFormData({ ...formData, type: value, categoryId: '' })}
-                          >
-                            <SelectTrigger>
-                              <SelectValue placeholder="Select type" />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="income">Income</SelectItem>
-                              <SelectItem value="expense">Expense</SelectItem>
-                              <SelectItem value="loan_given">Loan Given</SelectItem>
-                              <SelectItem value="loan_taken">Loan Taken</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </div>
+                    <div>
+                      <Label htmlFor="description">Description</Label>
+                      <Textarea id="description" rows={2} value={formData.description} placeholder="Optional"
+                        onChange={(e) => setFormData({ ...formData, description: e.target.value })} />
+                    </div>
 
-                        <div>
-                          <Label htmlFor="category">Category *</Label>
-                          <Select value={formData.categoryId} onValueChange={(value) => setFormData({ ...formData, categoryId: value })}>
-                            <SelectTrigger>
-                              <SelectValue placeholder="Select category" />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {categories.length > 0 ? (
-                                categories.map((category) => (
-                                  <SelectItem key={category.id} value={category.id}>
-                                    <div className="flex items-center gap-2">
-                                      <div 
-                                        className="w-3 h-3 rounded-full" 
-                                        style={{ backgroundColor: category.color }}
-                                      />
-                                      {category.name}
-                                    </div>
-                                  </SelectItem>
-                                ))
-                              ) : (
-                                <div className="p-2 text-sm text-muted-foreground">
-                                  No categories available. Please add categories first.
-                                </div>
-                              )}
-                            </SelectContent>
-                          </Select>
-                          {categories.length === 0 && (
-                            <p className="text-sm text-muted-foreground mt-1">
-                              Go to Settings → Categories to add categories first.
-                            </p>
-                          )}
-                        </div>
-
-                        <div>
-                          <Label htmlFor="user">User *</Label>
-                          <Select value={formData.userId} onValueChange={(value) => setFormData({ ...formData, userId: value })}>
-                            <SelectTrigger>
-                              <SelectValue placeholder="Select user" />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {users.length > 0 ? (
-                                users.map((user) => (
-                                  <SelectItem key={user.id} value={user.id}>
-                                    {user.name}
-                                  </SelectItem>
-                                ))
-                              ) : (
-                                <div className="p-2 text-sm text-muted-foreground">
-                                  No users available. Please add users first.
-                                </div>
-                              )}
-                            </SelectContent>
-                          </Select>
-                          {users.length === 0 && (
-                            <p className="text-sm text-muted-foreground mt-1">
-                              Go to Users tab to add financial users first.
-                            </p>
-                          )}
-                        </div>
-
-                        <div>
-                          <Label htmlFor="account">Payment / Bank Account</Label>
-                          <Select
-                            value={formData.accountId}
-                            onValueChange={(value) => setFormData({ ...formData, accountId: value })}
-                          >
-                            <SelectTrigger>
-                              <SelectValue placeholder="Select account (Cash, Bank, Wallet)" />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {accounts.map((acc) => (
-                                <SelectItem key={acc.id} value={acc.id}>
-                                  <div className="flex items-center justify-between gap-3 w-full">
-                                    <div className="flex items-center gap-2">
-                                      <AccountAvatar name={acc.name} bankName={acc.bankName} color={acc.color} size="xs" />
-                                      <span>{acc.name}</span>
-                                    </div>
-                                    <span className={`text-xs ${(acc.currentBalance ?? 0) >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
-                                      ({formatCurrency(acc.currentBalance ?? 0)})
-                                    </span>
-                                  </div>
-                                </SelectItem>
-                              ))}
-                              {accounts.length === 0 && (
-                                <div className="p-2 text-sm text-muted-foreground">
-                                  Defaulting to Cash
-                                </div>
-                              )}
-                            </SelectContent>
-                          </Select>
-                          <p className="text-xs text-muted-foreground mt-1">
-                            Saving updates this account's balance.
-                          </p>
-                        </div>
-
-                        <div className="flex justify-end space-x-2">
-                          <Button type="button" variant="outline" onClick={() => setIsDialogOpen(false)}>
-                            Cancel
-                          </Button>
-                          <Button type="submit" disabled={categories.length === 0 || users.length === 0}>
-                            {editingTransaction ? 'Update' : 'Create'}
-                          </Button>
-                        </div>
-                      </form>
+                    <DialogFooter className="gap-2 pt-2">
+                      <Button type="button" variant="secondary" onClick={() => setIsDialogOpen(false)} disabled={saving}>Cancel</Button>
+                      <Button type="submit" disabled={saving || categories.length === 0 || users.length === 0}>
+                        {saving ? 'Saving…' : editingTransaction ? 'Save transaction' : 'Add transaction'}
+                      </Button>
+                    </DialogFooter>
+                  </form>
               </DialogContent>
             </Dialog>
 
@@ -627,10 +594,10 @@ export default function TransactionManager({ onDataChange, initialAccountId, ope
                     ? 'No transactions in this period.'
                     : `${statementTransactions.length} transaction${statementTransactions.length === 1 ? '' : 's'}`}
                 </p>
-                <Button className="w-full" onClick={handleDownloadStatement} disabled={statementTransactions.length === 0}>
-                  <Download className="h-4 w-4" aria-hidden />
-                  Download PDF
-                </Button>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button variant="secondary" onClick={() => handleDownloadStatement('pdf')} disabled={!statementTransactions.length}>Download PDF</Button>
+                  <Button variant="secondary" onClick={() => handleDownloadStatement('excel')} disabled={!statementTransactions.length}>Download Excel</Button>
+                </div>
               </PopoverContent>
             </Popover>
           </>
@@ -701,7 +668,7 @@ export default function TransactionManager({ onDataChange, initialAccountId, ope
                 <SelectTrigger id="filterUser"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">All users</SelectItem>
-                  {users.map(u => <SelectItem key={u.id} value={u.id}>{u.name}</SelectItem>)}
+                  {users.map(u => <SelectItem key={u.id} value={u.id}><PersonLabel name={u.name} src={u.avatar} /></SelectItem>)}
                 </SelectContent>
               </Select>
             </div>
@@ -743,7 +710,11 @@ export default function TransactionManager({ onDataChange, initialAccountId, ope
 
       <PageBody>
         <Sheet bodyClassName="overflow-x-auto">
-          {filteredTransactions.length === 0 ? (
+          {!loaded ? (
+            <div className="space-y-3 p-4" role="status" aria-label="Loading transactions">
+              {Array.from({ length: 8 }, (_, i) => <Skeleton key={i} className="h-9 w-full" />)}
+            </div>
+          ) : filteredTransactions.length === 0 ? (
             <div className="px-6 py-16 text-center">
               <p className="font-medium">No transactions</p>
               <p className="mt-1 text-sm text-muted-foreground">{emptyMessage}</p>

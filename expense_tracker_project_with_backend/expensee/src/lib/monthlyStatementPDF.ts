@@ -1,384 +1,264 @@
 import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
 import { Transaction, User, Category } from '@/types';
-import { getUserSettingsSync } from './storage';
 import { createMonthlyPeriod, selectStatementTransactions, type StatementPeriod } from './statementPeriod';
+import { cashSign } from './finance';
+import { TX_LABEL } from './transactionLabels';
+import {
+  PDF_COLOR, PT, currencyCode, dayKeyDate, drawBrand, fitSize, formatMoney, formatSignedMoney, hairline,
+  lineHeight, pdfDate, pdfText, setType, softwareName, transferRoute, wrapText,
+} from './pdfStyle';
 
-type RGBColor = [number, number, number];
-
-// Augment jsPDF type to include lastAutoTable from jspdf-autotable
-declare module 'jspdf' {
-  interface jsPDF {
-    lastAutoTable?: {
-      finalY: number;
-    };
-  }
+export interface StatementOptions {
+  /** Filters the export applied, printed in the header, for example "Account: BRAC Bank". */
+  filters?: string[];
 }
 
-interface ExtendedSettings {
-  currency: string;
-  dateFormat: string;
-  theme: string;
-  notifications: boolean;
-  autoBackup: boolean;
-  softwareName?: string;
-}
+// A4 portrait, in millimetres.
+const PAGE_H = 297;
+const LEFT = 16;
+const RIGHT = 194;
+const CONTENT_BOTTOM = PAGE_H - 21;
+const FOOTER_RULE_Y = PAGE_H - 16;
 
-// Get currency code from settings
-function getCurrencyCode(): string {
-  try {
-    const settings = getUserSettingsSync();
-    return settings.currency || 'BDT';
-  } catch (e) {
-    return 'BDT';
-  }
-}
+// Ledger columns: Date, Voucher ID, Transaction Details, Money Out, Money In.
+const DATE_X = LEFT;
+const VOUCHER_X = LEFT + 21;
+const IN_RIGHT = RIGHT;
+const OUT_RIGHT = RIGHT - 30;
+const AMOUNT_WIDTH = 27;
+const COLUMN_GAP = 3;
 
-// Get software name from settings
-function getSoftwareName(): string {
-  try {
-    const settings = getUserSettingsSync() as ExtendedSettings;
-    return settings.softwareName || 'Expense Tracker';
-  } catch (e) {
-    return 'Expense Tracker';
-  }
-}
+const PRIMARY_PT = 8.5;
+const SECONDARY_PT = 7;
+const PRIMARY_LINE = lineHeight(PRIMARY_PT, 1.2);
+const SECONDARY_LINE = lineHeight(SECONDARY_PT, 1.25);
+const ROW_FIRST_BASELINE = 4.6;
+const ROW_BOTTOM_PAD = 2.4;
+const HEADER_ROW_HEIGHT = 6.4;
+const TOTALS_HEIGHT = 27;
 
-// Format amount with currency
-function formatAmount(n: number): string {
-  const currency = getCurrencyCode();
-  return `${currency} ${n.toFixed(2)}`;
-}
+// Money in and money out, unchanged from the earlier statement: income, loans taken and
+// repayments received come in; expenses, loans given and repayments paid go out.
+// Transfers between accounts count in neither.
+const isCashIn = (type: string) => cashSign(type) > 0;
+const isCashOut = (type: string) => cashSign(type) < 0;
 
-// Format date in Asia/Dhaka timezone
-function formatDateDhaka(date: Date): string {
-  const options: Intl.DateTimeFormatOptions = {
-    timeZone: 'Asia/Dhaka',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit'
-  };
-  
-  const formatter = new Intl.DateTimeFormat('en-GB', options);
-  return formatter.format(date);
-}
-
-// Get current year for copyright
-function getCurrentYear(): number {
-  const now = new Date();
-  const dhakaYear = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Asia/Dhaka',
-    year: 'numeric'
-  }).format(now);
-  return parseInt(dhakaYear);
+interface LedgerRow {
+  date: string;
+  voucherId: string;
+  details: string[];
+  meta: string[];
+  moneyOut: string;
+  moneyIn: string;
+  height: number;
 }
 
 export const generateStatementPDF = (
   transactions: Transaction[],
   users: User[],
   categories: Category[],
-  period: StatementPeriod
+  period: StatementPeriod,
+  options: StatementOptions = {},
 ) => {
-  const statementTransactions = selectStatementTransactions(transactions, period);
-  // A4 size portrait
-  const pdf = new jsPDF({
-    orientation: 'portrait',
-    unit: 'mm',
-    format: 'a4'
-  });
+  const statementTransactions = [...selectStatementTransactions(transactions, period)]
+    .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const { muted, rule, accent, ink } = PDF_COLOR;
 
-  const pageWidth = pdf.internal.pageSize.getWidth();
-  const pageHeight = pdf.internal.pageSize.getHeight();
-  const softwareName = getSoftwareName();
-  const currentYear = getCurrentYear();
-  const continuedHeaderHeight = 25;
-  const continuedTableTopMargin = 32;
+  const app = softwareName();
+  const code = currencyCode();
+  const periodText = `${dayKeyDate(period.start)} \u2013 ${dayKeyDate(period.end)}`;
+  const filters = (options.filters ?? []).map(pdfText).filter(Boolean);
 
-  // Bank statement colors - professional blue and white
-  const darkBlue: RGBColor = [0, 51, 102];
-  const lightBlue: RGBColor = [230, 240, 250];
-  const borderGray: RGBColor = [200, 200, 200];
-  const textDark: RGBColor = [40, 40, 40];
+  pdf.setProperties({ title: `Transaction Statement ${period.start} to ${period.end}`, subject: 'Transaction Statement', author: app, creator: app });
 
-  // Header Section - Company Info
-  pdf.setFillColor(darkBlue[0], darkBlue[1], darkBlue[2]);
-  pdf.rect(0, 0, pageWidth, 40, 'F');
+  const inflow = statementTransactions.filter(t => isCashIn(t.type)).reduce((sum, t) => sum + t.amount, 0);
+  const outflow = statementTransactions.filter(t => isCashOut(t.type)).reduce((sum, t) => sum + t.amount, 0);
+  const netCashFlow = inflow - outflow;
+  const transferCount = statementTransactions.filter(t => t.type === 'transfer').length;
 
-  // Company Name
-  pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(20);
-  pdf.setTextColor(255, 255, 255);
-  pdf.text(softwareName, pageWidth / 2, 15, { align: 'center' });
+  // Voucher IDs never wrap: the column is as wide as the longest one.
+  setType(pdf, 8, 'normal');
+  const voucherWidth = Math.max(27, ...statementTransactions.map(t => pdf.getTextWidth(pdfText(t.voucherId)) + 1));
+  const detailsX = VOUCHER_X + voucherWidth + COLUMN_GAP;
+  const detailsWidth = OUT_RIGHT - AMOUNT_WIDTH - COLUMN_GAP - detailsX;
 
-  // Company Address/Info
-  pdf.setFont('helvetica', 'normal');
-  pdf.setFontSize(9);
-  pdf.text('Financial Management System', pageWidth / 2, 22, { align: 'center' });
-  pdf.text('Email: info@company.com | Phone: +880-XXX-XXXXXX', pageWidth / 2, 28, { align: 'center' });
-  pdf.text('Address: Dhaka, Bangladesh', pageWidth / 2, 34, { align: 'center' });
+  // ── Rows, measured before drawing so none is split across pages ──
+  const rows: LedgerRow[] = statementTransactions.map(t => {
+    const user = users.find(u => u.id === t.userId) || users.find(u => t.userName && u.name.toLowerCase() === t.userName.toLowerCase());
+    const category = categories.find(c => c.id === t.categoryId) || categories.find(c => t.categoryName && c.name.toLowerCase() === t.categoryName.toLowerCase());
+    const typeLabel = TX_LABEL[t.type] ?? pdfText(t.type);
 
-  // Document Title
-  pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(16);
-  pdf.setTextColor(textDark[0], textDark[1], textDark[2]);
-  pdf.text(`TRANSACTION STATEMENT`, pageWidth / 2, 52, { align: 'center' });
-  
-  pdf.setFont('helvetica', 'normal');
-  pdf.setFontSize(12);
-  pdf.text(period.label, pageWidth / 2, 60, { align: 'center' });
-
-  // Statement Period Box
-  const boxY = 68;
-  pdf.setDrawColor(borderGray[0], borderGray[1], borderGray[2]);
-  pdf.setLineWidth(0.5);
-  pdf.rect(15, boxY, pageWidth - 30, 20);
-
-  pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(10);
-  pdf.text('Statement Period:', 20, boxY + 8);
-  
-  pdf.setFont('helvetica', 'normal');
-  const firstDay = period.from;
-  const lastDay = period.to;
-  pdf.text(`From: ${formatDateDhaka(firstDay)}`, 20, boxY + 14);
-  pdf.text(`To: ${formatDateDhaka(lastDay)}`, 80, boxY + 14);
-  
-  pdf.setFont('helvetica', 'bold');
-  pdf.text('Statement Date:', 140, boxY + 8);
-  pdf.setFont('helvetica', 'normal');
-  pdf.text(formatDateDhaka(new Date()), 140, boxY + 14);
-
-  // Calculate totals (including loan cash movements)
-  const isCashIn = (type: string) => type === 'income' || type === 'loan_taken' || type === 'loan_received';
-  const isCashOut = (type: string) => type === 'expense' || type === 'loan_given' || type === 'loan_repaid';
-
-  const income = statementTransactions.filter(t => isCashIn(t.type)).reduce((sum, t) => sum + t.amount, 0);
-  const expenses = statementTransactions.filter(t => isCashOut(t.type)).reduce((sum, t) => sum + t.amount, 0);
-  const netBalance = income - expenses;
-
-  // Summary Section
-  const summaryY = boxY + 28;
-  pdf.setFillColor(lightBlue[0], lightBlue[1], lightBlue[2]);
-  pdf.rect(15, summaryY, pageWidth - 30, 25, 'F');
-  pdf.setDrawColor(borderGray[0], borderGray[1], borderGray[2]);
-  pdf.rect(15, summaryY, pageWidth - 30, 25);
-
-  pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(10);
-  pdf.setTextColor(textDark[0], textDark[1], textDark[2]);
-  
-  // Summary columns
-  const col1X = 25;
-  const col2X = 80;
-  const col3X = 135;
-  
-  pdf.text('Total Inflow / Income:', col1X, summaryY + 8);
-  pdf.setTextColor(0, 128, 0);
-  pdf.text(formatAmount(income), col1X, summaryY + 16);
-  
-  pdf.setTextColor(textDark[0], textDark[1], textDark[2]);
-  pdf.text('Total Outflow / Expense:', col2X, summaryY + 8);
-  pdf.setTextColor(255, 0, 0);
-  pdf.text(formatAmount(expenses), col2X, summaryY + 16);
-  
-  pdf.setTextColor(textDark[0], textDark[1], textDark[2]);
-  pdf.text('Net Balance:', col3X, summaryY + 8);
-  pdf.setTextColor(netBalance >= 0 ? 0 : 255, netBalance >= 0 ? 128 : 0, 0);
-  pdf.text(formatAmount(Math.abs(netBalance)), col3X, summaryY + 16);
-
-  // Transaction Table
-  const tableStartY = summaryY + 32;
-  
-  // Prepare table data
-  const tableData = [...statementTransactions]
-    .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
-    .map(t => {
-      const user = users.find(u => u.id === t.userId) || users.find(u => t.userName && u.name.toLowerCase() === t.userName.toLowerCase());
-      const category = categories.find(c => c.id === t.categoryId) || categories.find(c => t.categoryName && c.name.toLowerCase() === t.categoryName.toLowerCase());
-      const transDate = new Date(t.date);
-
-      const typeLabel =
-        t.type === 'income' ? 'INCOME' :
-        t.type === 'expense' ? 'EXPENSE' :
-        t.type === 'loan_given' ? 'LOAN GIVEN' :
-        t.type === 'loan_taken' ? 'LOAN TAKEN' :
-        t.type === 'loan_received' ? 'LOAN REPAID' :
-        t.type === 'loan_repaid' ? 'LOAN REPAID' :
-        t.type === 'transfer' ? 'TRANSFER' : String(t.type).toUpperCase();
-      
-      return [
-        formatDateDhaka(transDate),
-        t.voucherId,
-        t.title,
-        category?.name || t.categoryName || 'N/A',
-        user?.name || t.userName || 'N/A',
-        isCashIn(t.type) ? formatAmount(t.amount) : '-',
-        isCashOut(t.type) ? formatAmount(t.amount) : '-',
-        typeLabel
-      ];
-    });
-
-  // Add table with proper page break handling
-  autoTable(pdf, {
-    startY: tableStartY,
-    head: [['Date', 'Voucher ID', 'Description', 'Category', 'User', 'Income', 'Expense', 'Type']],
-    body: tableData,
-    theme: 'grid',
-    styles: {
-      fontSize: 8,
-      cellPadding: 2.5,
-      lineColor: borderGray,
-      lineWidth: 0.1,
-      font: 'helvetica',
-      textColor: textDark,
-      overflow: 'linebreak',
-      cellWidth: 'wrap'
-    },
-    headStyles: {
-      fillColor: darkBlue,
-      textColor: [255, 255, 255],
-      fontStyle: 'bold',
-      halign: 'center',
-      valign: 'middle',
-      minCellHeight: 8
-    },
-    columnStyles: {
-      0: { cellWidth: 20, halign: 'center', valign: 'middle' },
-      1: { cellWidth: 22, halign: 'center', fontSize: 7, valign: 'middle' },
-      2: { cellWidth: 34, halign: 'left', valign: 'middle' },
-      3: { cellWidth: 22, halign: 'left', valign: 'middle' },
-      4: { cellWidth: 20, halign: 'left', valign: 'middle' },
-      5: { cellWidth: 22, halign: 'right', textColor: [0, 128, 0], valign: 'middle' },
-      6: { cellWidth: 22, halign: 'right', textColor: [255, 0, 0], valign: 'middle' },
-      7: { cellWidth: 18, halign: 'center', fontSize: 7, valign: 'middle' }
-    },
-    margin: { left: 15, right: 15, top: continuedTableTopMargin, bottom: 30 },
-    showHead: 'everyPage',
-    didDrawPage: function(data) {
-      // Add header on every page except first
-      if (data.pageNumber > 1) {
-        pdf.setFillColor(darkBlue[0], darkBlue[1], darkBlue[2]);
-        pdf.rect(0, 0, pageWidth, continuedHeaderHeight, 'F');
-        
-        pdf.setFont('helvetica', 'bold');
-        pdf.setFontSize(14);
-        pdf.setTextColor(255, 255, 255);
-        pdf.text(softwareName, pageWidth / 2, 10, { align: 'center' });
-        
-        pdf.setFont('helvetica', 'normal');
-        pdf.setFontSize(10);
-        pdf.text(`${period.label} Statement (Continued)`, pageWidth / 2, 18, { align: 'center' });
-      }
-      
-      // Footer on each page
-      const footerY = pageHeight - 18;
-      
-      pdf.setDrawColor(borderGray[0], borderGray[1], borderGray[2]);
-      pdf.setLineWidth(0.3);
-      pdf.line(15, footerY - 3, pageWidth - 15, footerY - 3);
-      
-      pdf.setFont('helvetica', 'normal');
-      pdf.setFontSize(8);
-      pdf.setTextColor(100, 100, 100);
-      pdf.text(
-        `© ${currentYear} ${softwareName}. All rights reserved.`,
-        pageWidth / 2,
-        footerY + 2,
-        { align: 'center' }
-      );
-      
-      pdf.setFontSize(7);
-      pdf.text(
-        'This is a computer-generated statement and does not require a signature.',
-        pageWidth / 2,
-        footerY + 7,
-        { align: 'center' }
-      );
-      
-      // Page number
-      pdf.setFontSize(8);
-      pdf.text(
-        `Page ${data.pageNumber}`,
-        pageWidth - 20,
-        footerY + 2,
-        { align: 'right' }
-      );
+    let details = pdfText(t.title);
+    const metaParts: string[] = [];
+    if (t.type === 'transfer') {
+      const route = transferRoute(t);
+      if (route) details = !details || t.title.includes('\u2192') ? pdfText(route) : `${details}, ${pdfText(route)}`;
+      metaParts.push(typeLabel, `${code} ${formatMoney(t.amount)}`);
+    } else {
+      metaParts.push(pdfText(category?.name || t.categoryName), pdfText(user?.name || t.userName), typeLabel);
     }
+    const meta = metaParts.filter((part, index, all) =>
+      part && all.findIndex(other => other.toLowerCase() === part.toLowerCase()) === index);
+
+    setType(pdf, PRIMARY_PT, 'normal');
+    const detailLines = wrapText(pdf, details || '\u2014', detailsWidth, 8);
+    setType(pdf, SECONDARY_PT, 'normal');
+    const metaLines = meta.length ? wrapText(pdf, meta.join(' \u00b7 '), detailsWidth, 3) : [];
+    const lastBaseline = ROW_FIRST_BASELINE + (detailLines.length - 1) * PRIMARY_LINE
+      + (metaLines.length ? 3.4 + (metaLines.length - 1) * SECONDARY_LINE : 0);
+
+    return {
+      date: pdfDate(t.date),
+      voucherId: pdfText(t.voucherId),
+      details: detailLines,
+      meta: metaLines,
+      moneyOut: isCashOut(t.type) ? formatMoney(t.amount) : '',
+      moneyIn: isCashIn(t.type) ? formatMoney(t.amount) : '',
+      height: lastBaseline + ROW_BOTTOM_PAD,
+    };
   });
 
-  // Summary totals at the end
-  const finalY = (pdf.lastAutoTable?.finalY ?? tableStartY) + 10;
-  
-  // Check if there's enough space for summary, otherwise add new page
-  if (finalY > pageHeight - 50) {
-    pdf.addPage();
-    const newPageY = 40;
-    
-    pdf.setFillColor(lightBlue[0], lightBlue[1], lightBlue[2]);
-    pdf.rect(15, newPageY, pageWidth - 30, 20, 'F');
-    pdf.setDrawColor(borderGray[0], borderGray[1], borderGray[2]);
-    pdf.setLineWidth(0.5);
-    pdf.rect(15, newPageY, pageWidth - 30, 20);
+  const amountCell = (text: string, rightX: number, baseline: number, style: 'normal' | 'bold' = 'normal') => {
+    if (!text) return;
+    setType(pdf, PRIMARY_PT, style);
+    fitSize(pdf, text, AMOUNT_WIDTH, PRIMARY_PT, 6.5, style);
+    pdf.text(text, rightX, baseline, { align: 'right' });
+  };
 
-    pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(11);
-    pdf.setTextColor(textDark[0], textDark[1], textDark[2]);
-    
-    pdf.text('TOTAL INCOME:', pageWidth - 100, newPageY + 8);
-    pdf.setTextColor(0, 128, 0);
-    pdf.text(formatAmount(income), pageWidth - 30, newPageY + 8, { align: 'right' });
-    
-    pdf.setTextColor(textDark[0], textDark[1], textDark[2]);
-    pdf.text('TOTAL EXPENSES:', pageWidth - 100, newPageY + 15);
-    pdf.setTextColor(255, 0, 0);
-    pdf.text(formatAmount(expenses), pageWidth - 30, newPageY + 15, { align: 'right' });
+  const drawColumnHeader = (top: number) => {
+    pdf.setFillColor(228, 237, 234);
+    pdf.rect(LEFT - 2, top, RIGHT - LEFT + 4, HEADER_ROW_HEIGHT, 'F');
+    setType(pdf, 7.5, 'bold');
+    const baseline = top + 4.2;
+    pdf.text('Date', DATE_X, baseline);
+    pdf.text('Voucher ID', VOUCHER_X, baseline);
+    pdf.text('Transaction Details', detailsX, baseline);
+    pdf.text(`Money Out (${code})`, OUT_RIGHT, baseline, { align: 'right' });
+    pdf.text(`Money In (${code})`, IN_RIGHT, baseline, { align: 'right' });
+    return top + HEADER_ROW_HEIGHT;
+  };
 
-    // Important Notice
-    const noticeY = newPageY + 28;
-    pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(10);
-    pdf.setTextColor(textDark[0], textDark[1], textDark[2]);
-    pdf.text('Important Notice:', 15, noticeY);
-    
-    pdf.setFont('helvetica', 'normal');
-    pdf.setFontSize(9);
-    const noticeText = 'Please verify all transactions and report any discrepancies within 30 days. This statement is generated from the system records and reflects all transactions for the specified period.';
-    const noticeLines = pdf.splitTextToSize(noticeText, pageWidth - 30);
-    pdf.text(noticeLines, 15, noticeY + 5);
-  } else {
-    pdf.setFillColor(lightBlue[0], lightBlue[1], lightBlue[2]);
-    pdf.rect(15, finalY, pageWidth - 30, 20, 'F');
-    pdf.setDrawColor(borderGray[0], borderGray[1], borderGray[2]);
-    pdf.setLineWidth(0.5);
-    pdf.rect(15, finalY, pageWidth - 30, 20);
+  const drawContinuationHeader = () => {
+    const nameEnd = drawBrand(pdf, LEFT, 11.5, app, 5.5, 8.5);
+    const baseline = 11.5 + 5.5 / 2 + 8.5 * PT * 0.36;
+    setType(pdf, 8.5, 'normal', muted);
+    pdf.text('Transaction Statement (continued)', nameEnd + 3, baseline);
+    pdf.text(periodText, RIGHT, baseline, { align: 'right' });
+    hairline(pdf, LEFT, 21, RIGHT, 21, accent, 0.35);
+    return drawColumnHeader(25);
+  };
 
-    pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(11);
-    pdf.setTextColor(textDark[0], textDark[1], textDark[2]);
-    
-    pdf.text('TOTAL INCOME:', pageWidth - 100, finalY + 8);
-    pdf.setTextColor(0, 128, 0);
-    pdf.text(formatAmount(income), pageWidth - 30, finalY + 8, { align: 'right' });
-    
-    pdf.setTextColor(textDark[0], textDark[1], textDark[2]);
-    pdf.text('TOTAL EXPENSES:', pageWidth - 100, finalY + 15);
-    pdf.setTextColor(255, 0, 0);
-    pdf.text(formatAmount(expenses), pageWidth - 30, finalY + 15, { align: 'right' });
+  // ── First page header: brand, title, period and issue date ──
+  drawBrand(pdf, LEFT, 14, app);
+  setType(pdf, 21);
+  pdf.setFont('times', 'normal');
+  pdf.text('Transaction Statement', LEFT, 29);
 
-    // Important Notice
-    const noticeY = finalY + 28;
-    pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(10);
-    pdf.setTextColor(textDark[0], textDark[1], textDark[2]);
-    pdf.text('Important Notice:', 15, noticeY);
-    
-    pdf.setFont('helvetica', 'normal');
-    pdf.setFontSize(9);
-    const noticeText = 'Please verify all transactions and report any discrepancies within 30 days. This statement is generated from the system records and reflects all transactions for the specified period.';
-    const noticeLines = pdf.splitTextToSize(noticeText, pageWidth - 30);
-    pdf.text(noticeLines, 15, noticeY + 5);
+  const metaLabelX = RIGHT - 64;
+  const headerMeta: [string, string][] = [['Period', periodText], ['Issued', pdfDate(new Date())]];
+  if (filters.length) headerMeta.push(['Filtered', filters.join(', ')]);
+  headerMeta.forEach(([label, value], index) => {
+    const baseline = 18.4 + index * 5.6;
+    setType(pdf, 7, 'normal', muted);
+    pdf.text(label, metaLabelX, baseline);
+    setType(pdf, 9, 'normal');
+    const [line] = wrapText(pdf, value, RIGHT - metaLabelX - 14, 1);
+    pdf.text(line, RIGHT, baseline, { align: 'right' });
+  });
+  const headerBottom = Math.max(34.5, 18.4 + (headerMeta.length - 1) * 5.6 + 4.5);
+  hairline(pdf, LEFT, headerBottom, RIGHT, headerBottom, accent, 0.35);
+
+  // ── Summary above the table ──
+  const summaryTop = headerBottom + 8;
+  const summary: [string, string][] = [
+    ['Total Inflow', `${code} ${formatMoney(inflow)}`],
+    ['Total Outflow', `${code} ${formatMoney(outflow)}`],
+    ['Net Cash Flow', formatSignedMoney(netCashFlow, code)],
+  ];
+  const summaryColumn = (RIGHT - LEFT) / summary.length;
+  summary.forEach(([label, value], index) => {
+    const x = LEFT + index * summaryColumn;
+    setType(pdf, 7.5, 'normal', muted);
+    pdf.text(label, x, summaryTop);
+    const size = index === 2 ? 15 : 12;
+    setType(pdf, size, 'bold', index === 2 ? accent : ink);
+    fitSize(pdf, value, summaryColumn - 4, size, 8, 'bold');
+    pdf.text(value, x, summaryTop + 7);
+  });
+  hairline(pdf, LEFT, summaryTop + 12, RIGHT, summaryTop + 12, rule);
+
+  // ── Ledger ──
+  let y = drawColumnHeader(summaryTop + 18);
+
+  if (rows.length === 0) {
+    setType(pdf, PRIMARY_PT, 'normal', muted);
+    pdf.text('No transactions in this period.', DATE_X, y + ROW_FIRST_BASELINE + 1);
+    y += 12;
   }
 
+  rows.forEach((row, index) => {
+    const isLast = index === rows.length - 1;
+    // The last row travels with the totals, so they never sit alone on a page.
+    if (y + row.height + (isLast ? TOTALS_HEIGHT : 0) > CONTENT_BOTTOM) {
+      pdf.addPage();
+      y = drawContinuationHeader();
+    }
+    const baseline = y + ROW_FIRST_BASELINE;
+    setType(pdf, 8, 'normal');
+    pdf.text(row.date, DATE_X, baseline);
+    pdf.text(row.voucherId, VOUCHER_X, baseline);
+
+    setType(pdf, PRIMARY_PT, 'normal');
+    pdf.text(row.details, detailsX, baseline, { lineHeightFactor: 1.2 });
+    if (row.meta.length) {
+      setType(pdf, SECONDARY_PT, 'normal', muted);
+      pdf.text(row.meta, detailsX, baseline + (row.details.length - 1) * PRIMARY_LINE + 3.4, { lineHeightFactor: 1.25 });
+    }
+    amountCell(row.moneyOut, OUT_RIGHT, baseline);
+    amountCell(row.moneyIn, IN_RIGHT, baseline);
+
+    y += row.height;
+    if (!isLast) hairline(pdf, LEFT, y, RIGHT, y, rule);
+  });
+
+  // ── Period totals and notices after the last transaction ──
+  if (rows.length > 0) {
+    hairline(pdf, LEFT, y, RIGHT, y, ink, 0.3);
+    const totalsBaseline = y + 5.4;
+    setType(pdf, PRIMARY_PT, 'bold');
+    pdf.text('Period totals', DATE_X, totalsBaseline);
+    const labelEnd = DATE_X + pdf.getTextWidth('Period totals');
+    setType(pdf, PRIMARY_PT, 'normal', muted);
+    pdf.text(`${rows.length} ${rows.length === 1 ? 'transaction' : 'transactions'}`, labelEnd + 2.5, totalsBaseline);
+    amountCell(formatMoney(outflow), OUT_RIGHT, totalsBaseline, 'bold');
+    amountCell(formatMoney(inflow), IN_RIGHT, totalsBaseline, 'bold');
+
+    const netBaseline = totalsBaseline + 5.6;
+    setType(pdf, PRIMARY_PT, 'bold');
+    pdf.text('Net Cash Flow', DATE_X, netBaseline);
+    const net = formatSignedMoney(netCashFlow, code);
+    fitSize(pdf, net, 60, PRIMARY_PT, 6.5, 'bold');
+    pdf.text(net, IN_RIGHT, netBaseline, { align: 'right' });
+    y = netBaseline + 4;
+  }
+
+  setType(pdf, 7.5, 'normal', muted);
+  y += 4;
+  if (transferCount > 0) {
+    pdf.text('Transfers between accounts are not counted in the totals.', DATE_X, y);
+    y += 4.2;
+  }
+  pdf.text('This is a computer-generated statement and does not require a signature.', DATE_X, y);
+
+  // ── Footer on every page ──
+  const pages = pdf.getNumberOfPages();
+  for (let page = 1; page <= pages; page += 1) {
+    pdf.setPage(page);
+    hairline(pdf, LEFT, FOOTER_RULE_Y, RIGHT, FOOTER_RULE_Y, rule);
+    setType(pdf, 7.5, 'normal', muted);
+    pdf.text(`Page ${page} of ${pages}`, RIGHT, FOOTER_RULE_Y + 5, { align: 'right' });
+  }
   return pdf;
 };
 
@@ -393,9 +273,9 @@ export const generateMonthlyStatementPDF = (
 };
 
 export const downloadStatementPDF = (
-  transactions: Transaction[], users: User[], categories: Category[], period: StatementPeriod
+  transactions: Transaction[], users: User[], categories: Category[], period: StatementPeriod, options: StatementOptions = {}
 ) => {
-  const pdf = generateStatementPDF(transactions, users, categories, period);
+  const pdf = generateStatementPDF(transactions, users, categories, period, options);
   pdf.save(period.filename);
 };
 

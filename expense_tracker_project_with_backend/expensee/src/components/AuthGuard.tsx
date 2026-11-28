@@ -36,8 +36,9 @@ export default function AuthGuard({ children }: AuthGuardProps) {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="animate-spin rounded-full h-32 w-32 border-b-2 border-foreground"></div>
+      <div className="flex min-h-screen items-center justify-center gap-3 bg-page text-sm text-muted-foreground" role="status">
+        <div className="h-5 w-5 animate-spin rounded-full border-2 border-muted-foreground/30 border-t-primary" aria-hidden />
+        Loading…
       </div>
     );
   }

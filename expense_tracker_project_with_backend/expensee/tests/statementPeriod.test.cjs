@@ -76,7 +76,8 @@ test('real generated PDF contains only selected rows, correct period and totals'
   const document = pdf.generateStatementPDF(rows, [], [], selected);
   const content = document.output();
   assert.ok(content.startsWith('%PDF-'));
-  for (const text of ['01/11/2026 - 24/11/2026', 'From: 01/11/2026', 'To: 24/11/2026', 'SELECTED-IN', 'SELECTED-OUT', 'BDT 100.00', 'BDT 25.00', 'BDT 75.00']) {
+  for (const text of ['Transaction Statement', '01/11/2026', '24/11/2026', 'SELECTED-IN', 'SELECTED-OUT',
+    'Total Inflow', 'BDT 100.00', 'Total Outflow', 'BDT 25.00', 'Net Cash Flow', '+BDT 75.00', 'Page 1 of 1']) {
     assert.ok(content.includes(text), `PDF must include ${text}`);
   }
   assert.ok(!content.includes('OUTSIDE'));
@@ -89,9 +90,11 @@ test('continued pages show the chosen range and monthly exports remain compatibl
   const document = pdf.generateStatementPDF(rows, [], [], period.createStatementPeriod('2026-11-01', '2026-11-24'));
   assert.ok(document.getNumberOfPages() > 1);
   const content = document.output();
-  assert.ok(content.includes('01/11/2026 - 24/11/2026 Statement'));
-  assert.ok(content.includes('Continued'));
+  const pages = document.getNumberOfPages();
+  assert.ok(content.includes('Transaction Statement \\(continued\\)'));
+  assert.ok(content.includes(`Page 1 of ${pages}`));
+  assert.ok(content.includes(`Page ${pages} of ${pages}`));
   const monthly = pdf.generateMonthlyStatementPDF(rows.slice(0, 1), [], [], 10, 2026).output();
-  assert.ok(monthly.includes('November 2026'));
-  assert.ok(monthly.includes('To: 30/11/2026'));
+  assert.ok(monthly.includes('01/11/2026'));
+  assert.ok(monthly.includes('30/11/2026'));
 });

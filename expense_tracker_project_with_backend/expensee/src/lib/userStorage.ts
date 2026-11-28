@@ -57,7 +57,14 @@ export const saveUserTransactions = async (_transactions: Transaction[]): Promis
 
 export const getUserFinancialUsers = async (): Promise<User[]> => {
   try {
-    return (await apiClient.getFinancialUsers()) as User[];
+    const rows = (await apiClient.getFinancialUsers()) as Array<User & Record<string, unknown>>;
+    // The server sends snake_case dates; screens read createdAt / updatedAt.
+    return rows.map(row => ({
+      ...row,
+      avatar:    typeof row.avatar === 'string' ? row.avatar : null,
+      createdAt: String(row.createdAt ?? row.created_at ?? ''),
+      updatedAt: row.updatedAt ?? (row.updated_at ? String(row.updated_at) : undefined),
+    }));
   } catch (e) {
     console.error('getUserFinancialUsers error:', e);
     return [];

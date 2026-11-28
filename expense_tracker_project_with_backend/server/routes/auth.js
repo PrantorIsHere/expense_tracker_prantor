@@ -101,4 +101,52 @@ router.post('/login', async (req, res) => {
 const { authenticateToken } = require('../middleware/auth');
 router.get('/me', authenticateToken, (req, res) => res.json({ user: req.user }));
 
+// PUT /api/auth/profile — change the signed-in user's username, email or name
+router.put('/profile', authenticateToken, (req, res) => {
+  try {
+    const username = String(req.body.username || '').trim();
+    const email = String(req.body.email || '').trim();
+    const name = req.body.name !== undefined ? String(req.body.name).trim() : undefined;
+    if (!username || !email) {
+      return res.status(400).json({ error: 'Username and email are required' });
+    }
+    const clash = db.get('users')
+      .find(u => u.id !== req.user.id && (u.username === username || u.email === email))
+      .value();
+    if (clash) {
+      return res.status(409).json({ error: 'That username or email is already in use' });
+    }
+    const user = db.get('users').find({ id: req.user.id }).value();
+    const updated = { ...user, username, email, name: name || user.name, updated_at: new Date().toISOString() };
+    db.get('users').find({ id: req.user.id }).assign(updated).write();
+    const { password_hash: _ph, ...safeUser } = updated;
+    res.json({ user: safeUser });
+  } catch (e) {
+    console.error('update profile error', e);
+    res.status(500).json({ error: 'Failed to update profile' });
+  }
+});
+
+// POST /api/auth/change-password — requires the current password
+router.post('/change-password', authenticateToken, async (req, res) => {
+  try {
+    const { current_password, new_password } = req.body;
+    if (!new_password || String(new_password).length < 6) {
+      return res.status(400).json({ error: 'The new password needs at least 6 characters' });
+    }
+    const user = db.get('users').find({ id: req.user.id }).value();
+    const ok = await bcrypt.compare(String(current_password || ''), user.password_hash);
+    if (!ok) {
+      return res.status(400).json({ error: 'The current password is not correct' });
+    }
+    const rounds = parseInt(process.env.BCRYPT_ROUNDS || '12', 10);
+    const password_hash = await bcrypt.hash(String(new_password), rounds);
+    db.get('users').find({ id: req.user.id }).assign({ password_hash, updated_at: new Date().toISOString() }).write();
+    res.json({ message: 'Password changed' });
+  } catch (e) {
+    console.error('change password error', e);
+    res.status(500).json({ error: 'Failed to change password' });
+  }
+});
+
 module.exports = router;

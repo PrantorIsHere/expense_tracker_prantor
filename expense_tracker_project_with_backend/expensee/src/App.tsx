@@ -4,47 +4,33 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import AuthGuard from './components/AuthGuard';
+import { ConfirmDialogHost } from './components/ConfirmDialog';
 import Index from './components/pages/Index';
 import NotFound from './components/pages/NotFound';
 import { getUserSettingsSync as getSettings } from '@/lib/storage';
+import { applyAppearance, applyTheme } from '@/lib/appearance';
 
 const queryClient = new QueryClient();
 
 const App = () => {
   useEffect(() => {
-    // Apply theme on mount and when settings change
-    const applyTheme = () => {
-      const settings = getSettings();
-      const theme = settings.theme || 'light';
-      
-      if (theme === 'system') {
-        const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-        document.documentElement.classList.toggle('dark', prefersDark);
-      } else {
-        document.documentElement.classList.toggle('dark', theme === 'dark');
-      }
-    };
+    const applySavedTheme = () => applyTheme(getSettings().theme || 'light');
 
-    applyTheme();
+    applySavedTheme();
+    applyAppearance();
 
-    // Listen for system theme changes
+    // Follow the operating system when the theme is "system"
     const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
     const handleChange = () => {
-      const settings = getSettings();
-      if (settings.theme === 'system') {
-        applyTheme();
-      }
+      if (getSettings().theme === 'system') applySavedTheme();
     };
-
     mediaQuery.addEventListener('change', handleChange);
 
-    // Listen for storage changes (when settings are updated)
+    // Settings are cached in localStorage; cacheSettings() fires a storage event in this tab too
     const handleStorage = (e: StorageEvent) => {
-      if (e.key?.includes('settings')) {
-        applyTheme();
-      }
+      if (e.key?.includes('settings')) applySavedTheme();
+      if (e.key?.includes('appearance')) applyAppearance();
     };
-
     window.addEventListener('storage', handleStorage);
 
     return () => {
@@ -57,6 +43,7 @@ const App = () => {
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <Toaster />
+        <ConfirmDialogHost />
         <BrowserRouter>
           <AuthGuard>
             <Routes>

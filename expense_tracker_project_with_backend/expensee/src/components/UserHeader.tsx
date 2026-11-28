@@ -1,7 +1,7 @@
 import { useState } from 'react';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
-import { Avatar as ErpAvatar } from '@/components/erp';
-import { Badge } from '@/components/ui/badge';
+import { Avatar as ErpAvatar, Tag } from '@/components/erp';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -10,32 +10,21 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Alert, AlertDescription } from '@/components/ui/alert';
 import { getCurrentSession, logoutUser, updateUserProfile, changePassword } from '@/lib/auth';
-import { User, LogOut, Settings, Shield } from 'lucide-react';
+import { KeyRound, LogOut, UserPen } from 'lucide-react';
 
 export default function UserHeader() {
   const [isProfileDialogOpen, setIsProfileDialogOpen] = useState(false);
   const [isPasswordDialogOpen, setIsPasswordDialogOpen] = useState(false);
   const [profileData, setProfileData] = useState({ username: '', email: '' });
-  const [passwordData, setPasswordData] = useState({ 
-    currentPassword: '', 
-    newPassword: '', 
-    confirmPassword: '' 
-  });
-  const [message, setMessage] = useState('');
+  const [passwordData, setPasswordData] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
   const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
 
   const session = getCurrentSession();
-
   if (!session) return null;
 
   const handleLogout = () => {
@@ -43,65 +32,51 @@ export default function UserHeader() {
     window.location.reload();
   };
 
-  const handleProfileEdit = () => {
-    setProfileData({
-      username: session.username,
-      email: session.email
-    });
+  const openProfile = () => {
+    setProfileData({ username: session.username, email: session.email });
+    setError('');
     setIsProfileDialogOpen(true);
-    setError('');
-    setMessage('');
   };
 
-  const handleProfileSubmit = (e: React.FormEvent) => {
+  const openPassword = () => {
+    setPasswordData({ currentPassword: '', newPassword: '', confirmPassword: '' });
+    setError('');
+    setIsPasswordDialogOpen(true);
+  };
+
+  const handleProfileSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-
+    if (!profileData.username.trim() || !profileData.email.trim()) return setError('Enter a username and an email.');
+    setSaving(true);
     try {
-      updateUserProfile(session.userId, {
-        username: profileData.username,
-        email: profileData.email
-      });
-      setMessage('Profile updated successfully!');
-      setTimeout(() => {
-        setIsProfileDialogOpen(false);
-        setMessage('');
-        window.location.reload(); // Refresh to update session
-      }, 1500);
-    } catch (error) {
-      setError(error instanceof Error ? error.message : 'Failed to update profile');
+      await updateUserProfile(session.userId, { username: profileData.username.trim(), email: profileData.email.trim() });
+      setIsProfileDialogOpen(false);
+      toast.success('Profile saved');
+      // The header and menus read the cached session, so reload to show the new name.
+      setTimeout(() => window.location.reload(), 600);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save the profile.');
+    } finally {
+      setSaving(false);
     }
   };
 
-  const handlePasswordSubmit = (e: React.FormEvent) => {
+  const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-
-    if (passwordData.newPassword !== passwordData.confirmPassword) {
-      setError('New passwords do not match');
-      return;
-    }
-
-    if (passwordData.newPassword.length < 6) {
-      setError('New password must be at least 6 characters');
-      return;
-    }
-
+    if (passwordData.newPassword.length < 6) return setError('Use at least 6 characters for the new password.');
+    if (passwordData.newPassword !== passwordData.confirmPassword) return setError('The new passwords do not match.');
+    setSaving(true);
     try {
-      changePassword(session.userId, passwordData.currentPassword, passwordData.newPassword);
-      setMessage('Password changed successfully!');
-      setTimeout(() => {
-        setIsPasswordDialogOpen(false);
-        setMessage('');
-        setPasswordData({ currentPassword: '', newPassword: '', confirmPassword: '' });
-      }, 1500);
-    } catch (error) {
-      setError(error instanceof Error ? error.message : 'Failed to change password');
+      await changePassword(session.userId, passwordData.currentPassword, passwordData.newPassword);
+      setIsPasswordDialogOpen(false);
+      toast.success('Password changed');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not change the password.');
+    } finally {
+      setSaving(false);
     }
-  };
-
-  const getInitials = (name: string): string => {
-    return name.split(' ').map(n => n[0]).join('').toUpperCase().slice(0, 2);
   };
 
   return (
@@ -110,175 +85,89 @@ export default function UserHeader() {
         <DropdownMenuTrigger asChild>
           <button
             type="button"
-            className="flex h-9 items-center gap-2 rounded-md px-1.5 text-sm text-navbar-muted hover:bg-navbar-hover hover:text-navbar-foreground"
+            className="flex h-9 items-center gap-2 rounded-md px-1.5 text-sm text-navbar-muted outline-none hover:bg-navbar-hover hover:text-navbar-foreground focus-visible:ring-2 focus-visible:ring-white/60"
             aria-label={`Account menu for ${session.username}`}
           >
             <ErpAvatar name={session.username} size="sm" />
             <span className="hidden max-w-32 truncate sm:inline">{session.username}</span>
           </button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent className="w-56" align="end" forceMount>
+        <DropdownMenuContent className="w-60" align="end">
           <DropdownMenuLabel className="font-normal">
-            <div className="flex flex-col space-y-1">
-              <p className="text-sm font-medium leading-none">{session.username}</p>
-              <p className="text-xs leading-none text-muted-foreground">{session.email}</p>
-              <Badge variant={session.role === 'admin' ? 'default' : 'secondary'} className="w-fit mt-1">
-                {session.role === 'admin' ? (
-                  <>
-                    <Shield className="mr-1 h-3 w-3" />
-                    Admin
-                  </>
-                ) : (
-                  <>
-                    <User className="mr-1 h-3 w-3" />
-                    User
-                  </>
-                )}
-              </Badge>
+            <div className="flex items-center gap-3">
+              <ErpAvatar name={session.username} />
+              <div className="min-w-0">
+                <p className="truncate text-sm font-medium">{session.username}</p>
+                <p className="truncate text-xs text-muted-foreground">{session.email}</p>
+              </div>
+              <Tag tone={session.role === 'admin' ? 'violet' : 'gray'} className="ml-auto">{session.role === 'admin' ? 'Admin' : 'User'}</Tag>
             </div>
           </DropdownMenuLabel>
           <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={handleProfileEdit}>
-            <Settings className="mr-2 h-4 w-4" />
-            <span>Edit Profile</span>
+          <DropdownMenuItem onSelect={openProfile}>
+            <UserPen className="mr-2 h-4 w-4" aria-hidden />
+            Edit profile
           </DropdownMenuItem>
-          <DropdownMenuItem onClick={() => setIsPasswordDialogOpen(true)}>
-            <Settings className="mr-2 h-4 w-4" />
-            <span>Change Password</span>
+          <DropdownMenuItem onSelect={openPassword}>
+            <KeyRound className="mr-2 h-4 w-4" aria-hidden />
+            Change password
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={handleLogout}>
-            <LogOut className="mr-2 h-4 w-4" />
-            <span>Log out</span>
+          <DropdownMenuItem onSelect={handleLogout}>
+            <LogOut className="mr-2 h-4 w-4" aria-hidden />
+            Sign out
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
 
-      {/* Profile Edit Dialog */}
       <Dialog open={isProfileDialogOpen} onOpenChange={setIsProfileDialogOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Edit Profile</DialogTitle>
-          </DialogHeader>
+        <DialogContent className="max-w-sm">
+          <DialogHeader><DialogTitle>Edit profile</DialogTitle></DialogHeader>
           <form onSubmit={handleProfileSubmit} className="space-y-4">
             <div>
-              <Label htmlFor="username">Username</Label>
-              <Input
-                id="username"
-                value={profileData.username}
-                onChange={(e) => setProfileData({ ...profileData, username: e.target.value })}
-                placeholder="Enter username"
-                required
-              />
+              <Label htmlFor="profileUsername">Username</Label>
+              <Input id="profileUsername" autoComplete="username" value={profileData.username} autoFocus
+                onChange={(e) => setProfileData({ ...profileData, username: e.target.value })} />
             </div>
-            
             <div>
-              <Label htmlFor="email">Email</Label>
-              <Input
-                id="email"
-                type="email"
-                value={profileData.email}
-                onChange={(e) => setProfileData({ ...profileData, email: e.target.value })}
-                placeholder="Enter email"
-                required
-              />
+              <Label htmlFor="profileEmail">Email</Label>
+              <Input id="profileEmail" type="email" autoComplete="email" value={profileData.email}
+                onChange={(e) => setProfileData({ ...profileData, email: e.target.value })} />
             </div>
-
-            {message && (
-              <Alert>
-                <AlertDescription>{message}</AlertDescription>
-              </Alert>
-            )}
-
-            {error && (
-              <Alert variant="destructive">
-                <AlertDescription>{error}</AlertDescription>
-              </Alert>
-            )}
-
-            <div className="flex gap-2">
-              <Button type="submit" className="flex-1">
-                Update Profile
-              </Button>
-              <Button 
-                type="button" 
-                variant="outline" 
-                onClick={() => setIsProfileDialogOpen(false)}
-              >
-                Cancel
-              </Button>
-            </div>
+            {error && <p className="text-sm text-red-600 dark:text-red-400" role="alert">{error}</p>}
+            <DialogFooter className="gap-2 pt-2">
+              <Button type="button" variant="secondary" onClick={() => setIsProfileDialogOpen(false)} disabled={saving}>Cancel</Button>
+              <Button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save profile'}</Button>
+            </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
 
-      {/* Password Change Dialog */}
       <Dialog open={isPasswordDialogOpen} onOpenChange={setIsPasswordDialogOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Change Password</DialogTitle>
-          </DialogHeader>
+        <DialogContent className="max-w-sm">
+          <DialogHeader><DialogTitle>Change password</DialogTitle></DialogHeader>
           <form onSubmit={handlePasswordSubmit} className="space-y-4">
             <div>
-              <Label htmlFor="currentPassword">Current Password</Label>
-              <Input
-                id="currentPassword"
-                type="password"
-                value={passwordData.currentPassword}
-                onChange={(e) => setPasswordData({ ...passwordData, currentPassword: e.target.value })}
-                placeholder="Enter current password"
-                required
-              />
+              <Label htmlFor="currentPassword">Current password</Label>
+              <Input id="currentPassword" type="password" autoComplete="current-password" value={passwordData.currentPassword} autoFocus
+                onChange={(e) => setPasswordData({ ...passwordData, currentPassword: e.target.value })} />
             </div>
-            
             <div>
-              <Label htmlFor="newPassword">New Password</Label>
-              <Input
-                id="newPassword"
-                type="password"
-                value={passwordData.newPassword}
-                onChange={(e) => setPasswordData({ ...passwordData, newPassword: e.target.value })}
-                placeholder="Enter new password (min 6 characters)"
-                required
-              />
+              <Label htmlFor="newPassword">New password</Label>
+              <Input id="newPassword" type="password" autoComplete="new-password" value={passwordData.newPassword}
+                onChange={(e) => setPasswordData({ ...passwordData, newPassword: e.target.value })} />
+              <p className="mt-1 text-xs text-muted-foreground">At least 6 characters.</p>
             </div>
-
             <div>
-              <Label htmlFor="confirmPassword">Confirm New Password</Label>
-              <Input
-                id="confirmPassword"
-                type="password"
-                value={passwordData.confirmPassword}
-                onChange={(e) => setPasswordData({ ...passwordData, confirmPassword: e.target.value })}
-                placeholder="Confirm new password"
-                required
-              />
+              <Label htmlFor="confirmNewPassword">Confirm new password</Label>
+              <Input id="confirmNewPassword" type="password" autoComplete="new-password" value={passwordData.confirmPassword}
+                onChange={(e) => setPasswordData({ ...passwordData, confirmPassword: e.target.value })} />
             </div>
-
-            {message && (
-              <Alert>
-                <AlertDescription>{message}</AlertDescription>
-              </Alert>
-            )}
-
-            {error && (
-              <Alert variant="destructive">
-                <AlertDescription>{error}</AlertDescription>
-              </Alert>
-            )}
-
-            <div className="flex gap-2">
-              <Button type="submit" className="flex-1">
-                Change Password
-              </Button>
-              <Button 
-                type="button" 
-                variant="outline" 
-                onClick={() => setIsPasswordDialogOpen(false)}
-              >
-                Cancel
-              </Button>
-            </div>
+            {error && <p className="text-sm text-red-600 dark:text-red-400" role="alert">{error}</p>}
+            <DialogFooter className="gap-2 pt-2">
+              <Button type="button" variant="secondary" onClick={() => setIsPasswordDialogOpen(false)} disabled={saving}>Cancel</Button>
+              <Button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Change password'}</Button>
+            </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
