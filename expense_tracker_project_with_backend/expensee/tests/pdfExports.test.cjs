@@ -68,7 +68,7 @@ test('text the built-in font cannot print is made safe', () => {
   assert.equal(style.transferRoute({ title: 'x', accountName: 'Cash', toAccountName: 'bKash' }), 'Cash to bKash');
 });
 
-test('voucher is one 210 x 99 mm landscape page with the receipt content', () => {
+test('payment voucher is one 210 x 99 mm landscape page with the transaction details', () => {
   const doc = voucher.generateVoucherPDF(tx(), user, category);
   assert.equal(doc.getNumberOfPages(), 1);
   assert.equal(Math.round(doc.internal.pageSize.getWidth()), 210);
@@ -76,9 +76,9 @@ test('voucher is one 210 x 99 mm landscape page with the receipt content', () =>
   const content = doc.output();
   const box = content.slice(content.indexOf('/MediaBox [') + 11).split(']')[0].trim().split(' ').map(Number);
   assert.ok(Math.abs(box[2] - 595.276) < 0.01 && Math.abs(box[3] - 280.630) < 0.01, `page is ${box[2]} x ${box[3]} pt`);
-  for (const text of ['Money Receipt', 'Voucher ID', '2026-11-28-0001', '28/11/2026', 'BDT', '160.00',
-    'One hundred sixty taka only', 'Payer', 'tester', 'Payee', 'Karim', 'Expense', 'Transport',
-    'Title and purpose', 'Bus fare', 'This is a system-generated voucher. No signature required.', 'Generated ']) {
+  for (const text of ['Payment Voucher', 'VOUCHER ID', 'DATE', '2026-11-28-0001', '28/11/2026', 'BDT', '160.00',
+    'One hundred sixty taka only', 'PAYER', 'tester', 'PAYEE', 'Karim', 'TYPE', 'Expense', 'CATEGORY', 'Transport',
+    'PURPOSE', 'Bus fare', 'This is a system-generated voucher. No signature required.', 'Generated ']) {
     assert.ok(content.includes(text), `voucher must include ${text}`);
   }
   assert.ok(!content.includes('PAID'));
@@ -94,12 +94,12 @@ test('voucher barcode keeps the CODE128 payload and draws every bar', () => {
   assert.ok(rectangles >= bars, `expected at least ${bars} bar rectangles, found ${rectangles}`);
 });
 
-test('voucher combines title and purpose only when they are the same', () => {
-  const same = voucher.generateVoucherPDF(tx({ description: 'Bus fare' }), user, category).output();
-  assert.ok(same.includes('Title and purpose'));
-  const different = voucher.generateVoucherPDF(tx({ description: 'Office trip' }), user, category).output();
-  assert.ok(!different.includes('Title and purpose'));
-  assert.ok(different.includes('(Title)') && different.includes('(Purpose)') && different.includes('Office trip'));
+test('voucher purpose uses the description with the transaction title as fallback', () => {
+  const described = voucher.generateVoucherPDF(tx({ description: 'Office trip' }), user, category).output();
+  assert.ok(described.includes('(PURPOSE)') && described.includes('(Office trip)'));
+  assert.ok(!described.includes('(Bus fare)'));
+  const fallback = voucher.generateVoucherPDF(tx({ description: '  ' }), user, category).output();
+  assert.ok(fallback.includes('(PURPOSE)') && fallback.includes('(Bus fare)'));
 });
 
 test('transfers get a voucher without a person, and large amounts stay on one page', () => {

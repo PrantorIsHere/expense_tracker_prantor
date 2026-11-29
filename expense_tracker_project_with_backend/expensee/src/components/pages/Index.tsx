@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip as RechartsTooltip, XAxis, YAxis } from 'recharts';
 import { ArrowLeftRight, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -19,7 +19,7 @@ import { getUsers, getCategories, getAccounts, formatCurrency } from '@/lib/stor
 import { apiClient } from '@/lib/api';
 import { isAdmin } from '@/lib/auth';
 import { formatDateDhaka } from '@/lib/dhakaTime';
-import { type DayRange, addMonths, dayKeyOf, formatDayRange, inRange, previousPeriod, startOfMonth, todayKey } from '@/lib/dateRange';
+import { type DayRange, addMonths, dayKeyOf, inRange, startOfMonth, todayKey } from '@/lib/dateRange';
 import { useChartColors } from '@/lib/chartColors';
 import { Transaction, User, Category, Loan, Goal, Account } from '@/components/types';
 import { summarize, loanSummary, txMeta, cashSign } from '@/lib/finance';
@@ -30,6 +30,12 @@ export default function Index() {
   const [settingsIntent, setSettingsIntent] = useState<{ key: number; section: string }>({ key: 0, section: 'general' });
   const [commandOpen, setCommandOpen] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const latestLoad = useRef(0);
+  const [loading, setLoading] = useState(true);
+  const [loadErrors, setLoadErrors] = useState<string[]>([]);
+  const accountsUnavailable = loadErrors.includes('accounts');
+  const loansUnavailable = loadErrors.includes('loans');
+  const goalsUnavailable = loadErrors.includes('savings goals');
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -40,7 +46,8 @@ export default function Index() {
   const isAdminUser = isAdmin();
 
   useEffect(() => {
-    loadData();
+    void loadData();
+    return () => { latestLoad.current++; };
   }, []);
 
   useEffect(() => {
@@ -55,15 +62,29 @@ export default function Index() {
   }, []);
 
   const loadData = async () => {
-    try {
+    const request = ++latestLoad.current;
+    setLoading(true);
+    const errors: string[] = [];
+    async function read(name: string, promise: Promise<unknown>) {
+      try {
+        const rows = await promise;
+        if (!Array.isArray(rows)) throw new Error('Expected a list');
+        return rows;
+      } catch {
+        errors.push(name);
+        return [];
+      }
+    }
+
     const [txnsRaw, usrs, cats, accs, lnsRaw, glsRaw] = await Promise.all([
-      apiClient.getTransactions(),
-      getUsers(),
-      getCategories(),
-      getAccounts(),
-      apiClient.getLoans(),
-      apiClient.getGoals(),
+      read('transactions', apiClient.getTransactions()),
+      read('financial users', getUsers({ throwOnError: true })),
+      read('categories', getCategories({ throwOnError: true })),
+      read('accounts', getAccounts({ throwOnError: true })),
+      read('loans', apiClient.getLoans()),
+      read('savings goals', apiClient.getGoals()),
     ]);
+    if (request !== latestLoad.current) return;
 
     // Map transactions: server snake_case → frontend camelCase (with fallback for old local storage data)
     const txns = (txnsRaw as Record<string, unknown>[]).map(t => ({
@@ -125,9 +146,9 @@ export default function Index() {
     setAccounts(accs as Account[]);
     setLoans(lns as unknown as Loan[]);
     setGoals(gls as Goal[]);
-    } finally {
-      setLoaded(true);
-    }
+    setLoadErrors(errors);
+    setLoading(false);
+    setLoaded(true);
   };
 
   // ── Figures ───────────────────────────────────────────────────────────────
@@ -135,7 +156,7 @@ export default function Index() {
   const today = todayKey();
   const monthStart = startOfMonth(today);
   const monthRange: DayRange = { start: monthStart, end: today };
-  const prevMonthRange = previousPeriod(monthRange);
+  const prevMonthRange = { start: addMonths(monthStart, -1), end: addMonths(today, -1) };
 
   const rows = useMemo(() => transactions.map(t => ({ ...t, day: dayKeyOf(t.date) })).filter(t => t.day), [transactions]);
   const thisMonth = summarize(rows.filter(t => inRange(t.day, monthRange)));
@@ -159,6 +180,7 @@ export default function Index() {
     const opening = accounts.reduce((s, a) => s + (a.initialBalance ?? 0), 0);
     let before = 0;
     for (const t of rows) {
+      if (t.day > today) continue;
       const m = byKey.get(t.day.slice(0, 7));
       if (m) {
         if (t.type === 'income') m.income += t.amount;
@@ -175,7 +197,7 @@ export default function Index() {
       m.cash = running;
     }
     return list;
-  }, [rows, accounts, monthStart]);
+  }, [rows, accounts, monthStart, today]);
 
   // Money in and out of each account this month (transfers count on both sides)
   const accountActivity = useMemo(() => {
@@ -279,6 +301,14 @@ export default function Index() {
             </ControlPanel>
 
             <PageBody>
+              {loadErrors.length > 0 && (
+                <div role="alert" className="flex items-center justify-between gap-3 rounded-lg border bg-card p-4 text-sm">
+                  <span>Could not load {loadErrors.join(', ')}.</span>
+                  <Button variant="secondary" size="sm" disabled={loading} onClick={loadData}>
+                    {loading ? 'Retrying…' : 'Retry'}
+                  </Button>
+                </div>
+              )}
               {!loaded ? (
                 <div className="space-y-4" role="status" aria-label="Loading the dashboard">
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -292,16 +322,16 @@ export default function Index() {
                     <Skeleton className="h-72 rounded-lg" />
                   </div>
                 </div>
-              ) : (<>
+              ) : !loadErrors.includes('transactions') && (<>
               {/* Scorecards */}
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
                 <Scorecard
                   label="Cash and bank"
-                  value={formatCurrency(balance)}
+                  value={accountsUnavailable ? 'Unavailable' : formatCurrency(balance)}
                   emphasis
-                  trend={months.map(m => m.cash)}
+                  trend={accountsUnavailable ? undefined : months.map(m => m.cash)}
                   color={colors.balance}
-                  delta={loanStats.netPosition !== 0
+                  delta={!accountsUnavailable && !loansUnavailable && loanStats.netPosition !== 0
                     ? <p className="text-xs text-muted-foreground">Net worth with loans <span className="font-medium text-foreground">{formatCurrency(balance + loanStats.netPosition)}</span></p>
                     : null}
                 />
@@ -336,7 +366,9 @@ export default function Index() {
                   <h2 className="text-sm font-semibold">Accounts</h2>
                   <Button variant="link" size="sm" className="h-auto p-0" onClick={() => openSettings('accounts')}>Manage accounts</Button>
                 </div>
-                {accounts.length === 0 ? (
+                {accountsUnavailable ? (
+                  <p className="text-sm text-muted-foreground">Account balances are unavailable.</p>
+                ) : accounts.length === 0 ? (
                   <Sheet>
                     <div className="p-6 text-sm text-muted-foreground">
                       No accounts yet.{' '}
@@ -478,6 +510,9 @@ export default function Index() {
 
                 <div className="space-y-4">
                   <Sheet title="Loans" actions={<Button variant="link" size="sm" className="h-auto p-0" onClick={() => setActiveTab('loans')}>Open loans</Button>}>
+                    {loansUnavailable ? (
+                      <p className="p-4 text-sm text-muted-foreground">Loan balances are unavailable.</p>
+                    ) : (<>
                     <div className="grid grid-cols-2 divide-x border-b">
                       <div className="p-4">
                         <p className="text-xs text-muted-foreground">Owed to you</p>
@@ -496,10 +531,13 @@ export default function Index() {
                         {loanStats.netPosition < 0 ? '-' : ''}{formatCurrency(Math.abs(loanStats.netPosition))}
                       </span>
                     </div>
+                    </>)}
                   </Sheet>
 
                   <Sheet title="Savings goals" actions={<Button variant="link" size="sm" className="h-auto p-0" onClick={() => setActiveTab('goals')}>Open goals</Button>}>
-                    {activeGoals.length === 0 ? (
+                    {goalsUnavailable ? (
+                      <p className="p-4 text-sm text-muted-foreground">Savings goals are unavailable.</p>
+                    ) : activeGoals.length === 0 ? (
                       <p className="p-4 text-sm text-muted-foreground">No active goals.</p>
                     ) : (
                       <ul className="space-y-4 p-4">
@@ -528,11 +566,11 @@ export default function Index() {
                 <Sheet title="Records">
                   <dl className="grid grid-cols-2 divide-x divide-y sm:grid-cols-5 sm:divide-y-0">
                     {[
-                      ['Financial users', users.length],
+                      ['Financial users', loadErrors.includes('financial users') ? '—' : users.length],
                       ['Transactions', transactions.length],
-                      ['Savings goals', goals.length],
-                      ['Categories', categories.length],
-                      ['Accounts', accounts.length],
+                      ['Savings goals', goalsUnavailable ? '—' : goals.length],
+                      ['Categories', loadErrors.includes('categories') ? '—' : categories.length],
+                      ['Accounts', accountsUnavailable ? '—' : accounts.length],
                     ].map(([label, value]) => (
                       <div key={label as string} className="px-4 py-3">
                         <dt className="text-xs text-muted-foreground">{label}</dt>

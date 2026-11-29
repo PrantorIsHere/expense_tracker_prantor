@@ -55,7 +55,7 @@ export const saveUserTransactions = async (_transactions: Transaction[]): Promis
 // Financial Users (Contacts)
 // ─────────────────────────────────────────────────────────────────────────────
 
-export const getUserFinancialUsers = async (): Promise<User[]> => {
+export const getUserFinancialUsers = async ({ throwOnError = false } = {}): Promise<User[]> => {
   try {
     const rows = (await apiClient.getFinancialUsers()) as Array<User & Record<string, unknown>>;
     // The server sends snake_case dates; screens read createdAt / updatedAt.
@@ -66,6 +66,7 @@ export const getUserFinancialUsers = async (): Promise<User[]> => {
       updatedAt: row.updatedAt ?? (row.updated_at ? String(row.updated_at) : undefined),
     }));
   } catch (e) {
+    if (throwOnError) throw e;
     console.error('getUserFinancialUsers error:', e);
     return [];
   }
@@ -82,10 +83,11 @@ export const saveUserFinancialUsers = async (users: User[]): Promise<void> => {
 // Categories
 // ─────────────────────────────────────────────────────────────────────────────
 
-export const getUserCategories = async (): Promise<Category[]> => {
+export const getUserCategories = async ({ throwOnError = false } = {}): Promise<Category[]> => {
   try {
     return (await apiClient.getCategories()) as Category[];
   } catch (e) {
+    if (throwOnError) throw e;
     console.error('getUserCategories error:', e);
     return [];
   }
@@ -99,7 +101,7 @@ export const saveUserCategories = async (_categories: Category[]): Promise<void>
 // Accounts
 // ─────────────────────────────────────────────────────────────────────────────
 
-export const getUserAccounts = async (): Promise<Account[]> => {
+export const getUserAccounts = async ({ throwOnError = false } = {}): Promise<Account[]> => {
   try {
     const raw = (await apiClient.getAccounts()) as Record<string, unknown>[];
     return raw.map(a => {
@@ -120,6 +122,7 @@ export const getUserAccounts = async (): Promise<Account[]> => {
       };
     });
   } catch (e) {
+    if (throwOnError) throw e;
     console.error('getUserAccounts error:', e);
     return [];
   }
