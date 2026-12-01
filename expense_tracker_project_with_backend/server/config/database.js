@@ -140,10 +140,42 @@ const database = new Proxy({}, {
   },
 });
 
+// Only these handlers are pure reads. Accounts and settings can create a
+// starter row on GET, so they use the same locked transaction as writes.
+const readCollections = new Map([
+  ['/auth/me', []],
+  ['/transactions', ['transactions', 'categories', 'financial_users', 'accounts']],
+  ['/categories', ['categories']],
+  ['/financial-users', ['financial_users']],
+  ['/goals', ['goals']],
+  ['/loans', ['loans']],
+  ['/additional-info/transactions', ['transaction_history']],
+  ['/additional-info/rent', ['rent_history']],
+  ['/additional-info/gadgets', ['gadget_warranties']],
+]);
+
 async function databaseMiddleware(req, res, next) {
   if (!pool) return next();
   let client;
   try {
+    const collections = readCollections.get(req.path.toLowerCase().replace(/\/$/, ''));
+    if ((req.method === 'GET' || req.method === 'HEAD') && collections) {
+      // Column names come exclusively from the route table above. Fetch the
+      // auth users and the route's collections in one committed snapshot.
+      const keys = ['users', ...collections];
+      const columns = keys.map(key => `data->'${key}' AS ${key}`).join(', ');
+      const { rows } = await pool.query({
+        text: `SELECT ${columns} FROM expense_tracker_private.app_state WHERE id = $1`,
+        values: ['expense-tracker-prantor'],
+        query_timeout: 15000,
+      });
+      if (!rows.length) throw new Error('Expense tracker database is not initialized');
+      const active = low(new Memory());
+      const defaults = require('../db/data.example.json');
+      for (const key of keys) rows[0][key] ??= defaults[key];
+      active.setState(rows[0]);
+      return context.run(active, next);
+    }
     client = await pool.connect();
     await client.query('BEGIN');
     await client.query("SET LOCAL statement_timeout = '15000'");

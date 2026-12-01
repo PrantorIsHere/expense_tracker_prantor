@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { lazy, Suspense, useState, useEffect, useMemo, useRef } from 'react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip as RechartsTooltip, XAxis, YAxis } from 'recharts';
 import { ArrowLeftRight, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -7,13 +7,7 @@ import { Progress } from '@/components/ui/progress';
 import AppNavbar from '@/components/AppNavbar';
 import CommandMenu from '@/components/CommandMenu';
 import { Skeleton } from '@/components/ui/skeleton';
-import TransactionManager from '@/components/TransactionManager';
-import ReportsPage from '@/components/ReportsPage';
-import LoansManager from '@/components/LoansManager';
-import GoalsManager from '@/components/GoalsManager';
-import SettingsPage from '@/components/SettingsPage';
-import UsersTab from '@/components/UsersTab';
-import AdditionalInfoTab from '@/components/AdditionalInfoTab';
+
 import { AccountAvatar, Avatar, ControlPanel, Delta, PageBody, Scorecard, Sheet, Tag, TX_LABEL, TX_TONE } from '@/components/erp';
 import { getUsers, getCategories, getAccounts, formatCurrency } from '@/lib/storage';
 import { apiClient } from '@/lib/api';
@@ -23,6 +17,14 @@ import { type DayRange, addMonths, dayKeyOf, inRange, startOfMonth, todayKey } f
 import { useChartColors } from '@/lib/chartColors';
 import { Transaction, User, Category, Loan, Goal, Account } from '@/components/types';
 import { summarize, loanSummary, txMeta, cashSign } from '@/lib/finance';
+
+const TransactionManager = lazy(() => import('@/components/TransactionManager'));
+const ReportsPage = lazy(() => import('@/components/ReportsPage'));
+const LoansManager = lazy(() => import('@/components/LoansManager'));
+const GoalsManager = lazy(() => import('@/components/GoalsManager'));
+const SettingsPage = lazy(() => import('@/components/SettingsPage'));
+const UsersTab = lazy(() => import('@/components/UsersTab'));
+const AdditionalInfoTab = lazy(() => import('@/components/AdditionalInfoTab'));
 
 export default function Index() {
   const [activeTab, setActiveTab] = useState('dashboard');
@@ -155,12 +157,12 @@ export default function Index() {
   const colors = useChartColors();
   const today = todayKey();
   const monthStart = startOfMonth(today);
-  const monthRange: DayRange = { start: monthStart, end: today };
-  const prevMonthRange = { start: addMonths(monthStart, -1), end: addMonths(today, -1) };
+  const monthRange = useMemo<DayRange>(() => ({ start: monthStart, end: today }), [monthStart, today]);
+  const prevMonthRange = useMemo(() => ({ start: addMonths(monthStart, -1), end: addMonths(today, -1) }), [monthStart, today]);
 
   const rows = useMemo(() => transactions.map(t => ({ ...t, day: dayKeyOf(t.date) })).filter(t => t.day), [transactions]);
-  const thisMonth = summarize(rows.filter(t => inRange(t.day, monthRange)));
-  const lastMonth = summarize(rows.filter(t => inRange(t.day, prevMonthRange)));
+  const thisMonth = useMemo(() => summarize(rows.filter(t => inRange(t.day, monthRange))), [rows, monthRange]);
+  const lastMonth = useMemo(() => summarize(rows.filter(t => inRange(t.day, prevMonthRange))), [rows, prevMonthRange]);
 
   const totalAccountFunds = accounts.reduce((sum, a) => sum + (a.balance ?? 0), 0);
   const balance = accounts.length > 0 ? totalAccountFunds : summarize(transactions).netCashFlow;
@@ -220,17 +222,17 @@ export default function Index() {
   }, [rows, monthStart, today]);
 
   const topExpenses = useMemo(() => {
+    const names = new Map(categories.map(c => [c.id, c.name]));
     const byCat = new Map<string, number>();
     for (const t of rows) {
       if (t.type !== 'expense' || !inRange(t.day, monthRange)) continue;
-      const name = categories.find(c => c.id === t.categoryId)?.name || t.categoryName || 'Uncategorized';
+      const name = names.get(t.categoryId) || t.categoryName || 'Uncategorized';
       byCat.set(name, (byCat.get(name) ?? 0) + t.amount);
     }
     return [...byCat.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, categories, monthStart, today]);
+  }, [rows, categories, monthRange]);
 
-  const recent = [...rows].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()).slice(0, 8);
+  const recent = useMemo(() => [...rows].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()).slice(0, 8), [rows]);
 
   const personOf = (t: Transaction) =>
     users.find(u => u.id === t.userId)
@@ -584,38 +586,40 @@ export default function Index() {
             </PageBody>
           </TabsContent>
 
-          <TabsContent value="transactions" className="mt-0">
-            <TransactionManager
-              key={txIntent.key}
-              onDataChange={loadData}
-              initialAccountId={txIntent.accountId}
-              openNewOnMount={txIntent.openNew}
-            />
-          </TabsContent>
+          <Suspense fallback={<p role="status" className="p-4 text-sm text-muted-foreground">Loading page…</p>}>
+            <TabsContent value="transactions" className="mt-0">
+              <TransactionManager
+                key={txIntent.key}
+                onDataChange={loadData}
+                initialAccountId={txIntent.accountId}
+                openNewOnMount={txIntent.openNew}
+              />
+            </TabsContent>
 
-          <TabsContent value="goals" className="mt-0">
-            <GoalsManager onDataChange={loadData} />
-          </TabsContent>
+            <TabsContent value="goals" className="mt-0">
+              <GoalsManager onDataChange={loadData} />
+            </TabsContent>
 
-          <TabsContent value="reports" className="mt-0">
-            <ReportsPage />
-          </TabsContent>
+            <TabsContent value="reports" className="mt-0">
+              <ReportsPage />
+            </TabsContent>
 
-          <TabsContent value="loans" className="mt-0">
-            <LoansManager onDataChange={loadData} />
-          </TabsContent>
+            <TabsContent value="loans" className="mt-0">
+              <LoansManager onDataChange={loadData} />
+            </TabsContent>
 
-          <TabsContent value="users" className="mt-0">
-            <UsersTab onDataChange={loadData} />
-          </TabsContent>
+            <TabsContent value="users" className="mt-0">
+              <UsersTab onDataChange={loadData} />
+            </TabsContent>
 
-          <TabsContent value="settings" className="mt-0">
-            <SettingsPage key={settingsIntent.key} initialSection={settingsIntent.section} onDataChange={loadData} />
-          </TabsContent>
+            <TabsContent value="settings" className="mt-0">
+              <SettingsPage key={settingsIntent.key} initialSection={settingsIntent.section} onDataChange={loadData} />
+            </TabsContent>
 
-          <TabsContent value="additional" className="mt-0">
-            <AdditionalInfoTab />
-          </TabsContent>
+            <TabsContent value="additional" className="mt-0">
+              <AdditionalInfoTab />
+            </TabsContent>
+          </Suspense>
         </Tabs>
       </main>
     </div>

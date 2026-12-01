@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -48,7 +48,6 @@ export default function TransactionManager({ onDataChange, initialAccountId, ope
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
-  const [previewVoucherId, setPreviewVoucherId] = useState<string>('');
   const [searchTerm, setSearchTerm] = useState('');
   const [filterType, setFilterType] = useState('all');
   const [filterCategory, setFilterCategory] = useState('all');
@@ -70,16 +69,13 @@ export default function TransactionManager({ onDataChange, initialAccountId, ope
     () => RANGE_PRESETS.find(p => p.id === 'thisMonth')!.range()
   );
 
-  const [formData, setFormData] = useState({
-    title: '',
-    description: '',
-    amount: '',
+  const [formData, setFormData] = useState(() => ({
     type: 'expense' as Transaction['type'],
     categoryId: '',
     accountId: '',
     userId: '',
     date: getDhakaDateInputValue()
-  });
+  }));
 
   useEffect(() => {
     loadData();
@@ -110,9 +106,8 @@ export default function TransactionManager({ onDataChange, initialAccountId, ope
     if (!loaded || !openNewOnMount || openedOnMount.current) return;
     openedOnMount.current = true;
     setEditingTransaction(null);
-    setPreviewVoucherId('');
     setFormData({
-      title: '', description: '', amount: '', type: 'expense', categoryId: '',
+      type: 'expense', categoryId: '',
       accountId: initialAccountId || accounts[0]?.id || '', userId: '', date: getDhakaDateInputValue(),
     });
     setIsDialogOpen(true);
@@ -145,9 +140,6 @@ export default function TransactionManager({ onDataChange, initialAccountId, ope
 
   const resetForm = () => {
     setFormData({
-      title: '',
-      description: '',
-      amount: '',
       type: 'expense',
       categoryId: '',
       accountId: accounts[0]?.id || '',
@@ -155,15 +147,18 @@ export default function TransactionManager({ onDataChange, initialAccountId, ope
       date: getDhakaDateInputValue()
     });
     setEditingTransaction(null);
-    setPreviewVoucherId('');
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    
+    const fields = new FormData(e.currentTarget);
+    const title = String(fields.get('title') ?? '');
+    const amount = String(fields.get('amount') ?? '');
+    const description = String(fields.get('description') ?? '');
+
     const missing = [
-      !formData.title.trim() && 'title',
-      !formData.amount && 'amount',
+      !title.trim() && 'title',
+      !amount && 'amount',
       !formData.categoryId && 'category',
       !formData.userId && 'user',
     ].filter(Boolean);
@@ -176,9 +171,9 @@ export default function TransactionManager({ onDataChange, initialAccountId, ope
     try {
       const txDate = createDhakaTimestamp(formData.date);
       const payload = {
-        title:             formData.title,
-        description:       formData.description || undefined,
-        amount:            parseFloat(formData.amount),
+        title,
+        description:       description || undefined,
+        amount:            parseFloat(amount),
         type:              formData.type,
         category_id:       formData.categoryId || null,
         account_id:        formData.accountId || null,
@@ -192,9 +187,8 @@ export default function TransactionManager({ onDataChange, initialAccountId, ope
       } else {
         // Generate exactly once on save, so no counter numbers are wasted
         const vId = await generateVoucherId();
-        setPreviewVoucherId(vId);
         await apiClient.createTransaction({ ...payload, voucher_id: vId });
-        toast.success(`${vId} added`, { description: `${formData.title.trim()}, ${formatCurrency(parseFloat(formData.amount))}` });
+        toast.success(`${vId} added`, { description: `${title.trim()}, ${formatCurrency(payload.amount)}` });
       }
 
       await loadData();
@@ -210,11 +204,7 @@ export default function TransactionManager({ onDataChange, initialAccountId, ope
 
   const handleEdit = (transaction: Transaction) => {
     setEditingTransaction(transaction);
-    setPreviewVoucherId(transaction.voucherId);
     setFormData({
-      title: transaction.title,
-      description: transaction.description || '',
-      amount: transaction.amount.toString(),
       type: transaction.type,
       categoryId: transaction.categoryId,
       accountId: transaction.accountId || '',
@@ -260,8 +250,8 @@ export default function TransactionManager({ onDataChange, initialAccountId, ope
     downloadVoucher(transaction, user, category);
   };
 
-  const statementPeriod = createStatementPeriod(statementRange.start, statementRange.end);
-  const statementTransactions = selectStatementTransactions(transactions, statementPeriod);
+  const statementPeriod = useMemo(() => createStatementPeriod(statementRange.start, statementRange.end), [statementRange]);
+  const statementTransactions = useMemo(() => selectStatementTransactions(transactions, statementPeriod), [transactions, statementPeriod]);
 
   const handleDownloadStatement = async (format: 'pdf' | 'excel') => {
     try {
@@ -277,25 +267,25 @@ export default function TransactionManager({ onDataChange, initialAccountId, ope
     }
   };
 
-  const getFilteredTransactions = () => {
+  const filteredTransactions = useMemo(() => {
+    const query = searchTerm.toLowerCase();
     return transactions.filter(transaction => {
       const matchesSearch = 
-        transaction.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        transaction.voucherId.toLowerCase().includes(searchTerm.toLowerCase());
+        !query || transaction.title.toLowerCase().includes(query) ||
+        transaction.voucherId.toLowerCase().includes(query);
       
       const matchesType = filterType === 'all' || transaction.type === filterType;
       const matchesCategory = filterCategory === 'all' || transaction.categoryId === filterCategory;
       const matchesAccount = filterAccount === 'all' || transaction.accountId === filterAccount;
       const matchesUser = filterUser === 'all' || transaction.userId === filterUser;
       
-      const matchesDate = inRange(getStoredDateInputValue(transaction.date), tableRange);
+      const matchesDate = !tableRange || inRange(getStoredDateInputValue(transaction.date), tableRange);
 
       return matchesSearch && matchesType && matchesCategory && matchesAccount && matchesUser && matchesDate;
     });
-  };
+  }, [transactions, searchTerm, filterType, filterCategory, filterAccount, filterUser, tableRange]);
 
   // Pagination logic
-  const filteredTransactions = getFilteredTransactions();
   const totalPages = Math.ceil(filteredTransactions.length / itemsPerPage);
   const startIndex = (currentPage - 1) * itemsPerPage;
   const endIndex = startIndex + itemsPerPage;
@@ -330,7 +320,7 @@ export default function TransactionManager({ onDataChange, initialAccountId, ope
   const findAccount = (id?: string, name?: string) => accounts.find(a => a.id === id)
     || accounts.find(a => name && a.name.toLowerCase() === name.toLowerCase());
 
-  const totals = summarize(filteredTransactions);
+  const totals = useMemo(() => summarize(filteredTransactions), [filteredTransactions]);
 
   const groupKeyOf = (t: Transaction): { key: string; label: string } => {
     switch (groupBy) {
@@ -464,18 +454,17 @@ export default function TransactionManager({ onDataChange, initialAccountId, ope
                     {editingTransaction && <>{' '}<span className="ml-1 font-mono text-sm font-normal text-muted-foreground">{editingTransaction.voucherId}</span></>}
                   </DialogTitle>
                 </DialogHeader>
-                  <form onSubmit={handleSubmit} className="space-y-4">
+                  <form key={isDialogOpen ? editingTransaction?.id ?? 'new' : 'closed'} onSubmit={handleSubmit} className="space-y-4">
                     <div>
                       <Label htmlFor="title">Title</Label>
-                      <Input id="title" value={formData.title} autoFocus
-                        onChange={(e) => setFormData({ ...formData, title: e.target.value })} />
+                      <Input id="title" name="title" defaultValue={editingTransaction?.title ?? ''} autoFocus={isDialogOpen} />
                     </div>
 
                     <div className="grid grid-cols-2 gap-4">
                       <div>
                         <Label htmlFor="amount">Amount</Label>
-                        <Input id="amount" type="number" inputMode="decimal" step="0.01" min="0" value={formData.amount}
-                          onChange={(e) => setFormData({ ...formData, amount: e.target.value })} />
+                        <Input id="amount" name="amount" type="number" inputMode="decimal" step="0.01" min="0"
+                          defaultValue={editingTransaction?.amount ?? ''} />
                       </div>
                       <div>
                         <Label htmlFor="date">Date</Label>
@@ -558,8 +547,7 @@ export default function TransactionManager({ onDataChange, initialAccountId, ope
 
                     <div>
                       <Label htmlFor="description">Description</Label>
-                      <Textarea id="description" rows={2} value={formData.description} placeholder="Optional"
-                        onChange={(e) => setFormData({ ...formData, description: e.target.value })} />
+                      <Textarea id="description" name="description" rows={2} defaultValue={editingTransaction?.description ?? ''} placeholder="Optional" />
                     </div>
 
                     <DialogFooter className="gap-2 pt-2">

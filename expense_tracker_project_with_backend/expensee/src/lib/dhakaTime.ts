@@ -11,17 +11,19 @@ type DhakaParts = {
   second: string;
 };
 
+const dhakaFormatter = new Intl.DateTimeFormat('en-GB', {
+  timeZone: DHAKA_TIME_ZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: false
+});
+
 const getDhakaParts = (date = new Date()): DhakaParts => {
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: DHAKA_TIME_ZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false
-  }).formatToParts(date);
+  const parts = dhakaFormatter.formatToParts(date);
 
   const get = (type: Intl.DateTimeFormatPartTypes) => parts.find(part => part.type === type)?.value || '';
 

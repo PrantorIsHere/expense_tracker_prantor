@@ -7,57 +7,37 @@ const { allocateNextVoucherId } = require('./vouchers');
 
 const router = express.Router();
 
+// Retain the first match for legacy transactions that only store a name.
+function indexRecords(records) {
+  const byId = new Map();
+  const byName = new Map();
+  for (const record of records) {
+    if (!byId.has(record.id)) byId.set(record.id, record);
+    const name = record.name?.trim().toLowerCase();
+    if (name && !byName.has(name)) byName.set(name, record);
+  }
+  return (id, name) => (id && byId.get(id)) || (name && byName.get(String(name).trim().toLowerCase()));
+}
+
 // GET /api/transactions — all transactions for current user, with category info
 router.get('/', authenticateToken, (req, res) => {
   try {
     const userId = req.user.id;
+    const categories = indexRecords(db.get('categories').filter(c => c.user_id === null || c.user_id === userId).value());
+    const people = indexRecords(db.get('financial_users').filter({ user_id: userId }).value());
+    const accounts = indexRecords(db.get('accounts').filter({ user_id: userId }).value());
     const transactions = db.get('transactions')
       .filter({ user_id: userId })
       .value()
       .map(t => {
         const catId = t.category_id || t.categoryId;
-        let category = catId
-          ? db.get('categories').find(c => c.id === catId).value()
-          : null;
-        if (!category && (t.category_name || t.categoryName || t.category)) {
-          const cName = String(t.category_name || t.categoryName || t.category).trim().toLowerCase();
-          category = db.get('categories')
-            .find(c => (c.user_id === null || c.user_id === userId) && c.name.toLowerCase() === cName)
-            .value();
-        }
-
+        const category = categories(catId, t.category_name || t.categoryName || t.category);
         const fUserId = t.financial_user_id || t.financialUserId || t.userId;
-        let fUser = fUserId && db.has('financial_users').value()
-          ? db.get('financial_users').find(u => u.id === fUserId).value()
-          : null;
-        if (!fUser && (t.user_name || t.userName || t.user)) {
-          const uName = String(t.user_name || t.userName || t.user).trim().toLowerCase();
-          fUser = db.get('financial_users')
-            .find(u => u.user_id === userId && u.name.toLowerCase() === uName)
-            .value();
-        }
-
+        const fUser = people(fUserId, t.user_name || t.userName || t.user);
         const accId = t.account_id || t.accountId || t.from_account_id || t.fromAccountId;
-        let account = accId && db.has('accounts').value()
-          ? db.get('accounts').find(a => a.id === accId).value()
-          : null;
-        if (!account && (t.account_name || t.accountName || t.account)) {
-          const aName = String(t.account_name || t.accountName || t.account).trim().toLowerCase();
-          account = db.get('accounts')
-            .find(a => a.user_id === userId && a.name.toLowerCase() === aName)
-            .value();
-        }
-
+        const account = accounts(accId, t.account_name || t.accountName || t.account);
         const toAccId = t.to_account_id || t.toAccountId;
-        let toAccount = toAccId && db.has('accounts').value()
-          ? db.get('accounts').find(a => a.id === toAccId).value()
-          : null;
-        if (!toAccount && (t.to_account_name || t.toAccountName)) {
-          const toName = String(t.to_account_name || t.toAccountName).trim().toLowerCase();
-          toAccount = db.get('accounts')
-            .find(a => a.user_id === userId && a.name.toLowerCase() === toName)
-            .value();
-        }
+        const toAccount = accounts(toAccId, t.to_account_name || t.toAccountName);
 
         let fromAccName = account ? account.name : (t.account_name || t.accountName || (typeof t.account === 'string' ? t.account : null));
         let toAccName = toAccount ? toAccount.name : (t.to_account_name || t.toAccountName || null);

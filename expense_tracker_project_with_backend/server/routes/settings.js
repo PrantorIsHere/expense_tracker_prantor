@@ -2,7 +2,7 @@ const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const db = require('../config/database');
 const { authenticateToken } = require('../middleware/auth');
-const { calculateAccountBalance } = require('./accounts');
+const { accountsWithBalances } = require('./accounts');
 const { recomputeLoan } = require('../lib/loanSync');
 const { cleanAvatar } = require('../lib/avatar');
 
@@ -725,10 +725,7 @@ router.post('/import', authenticateToken, (req, res) => {
 
     // Calculate dynamic live balances
     const userTxs = db.get('transactions').filter({ user_id: userId }).value();
-    const liveAccounts = db.get('accounts').filter({ user_id: userId }).value().map((acc) => ({
-      ...acc,
-      current_balance: calculateAccountBalance(acc, userTxs),
-    }));
+    const liveAccounts = accountsWithBalances(db.get('accounts').filter({ user_id: userId }).value(), userTxs);
 
     const finalCategories = db.get('categories').filter((c) => c.user_id === null || c.user_id === userId).value();
     const finalUsers = db.get('financial_users').filter({ user_id: userId }).value();

@@ -5,57 +5,59 @@ const { authenticateToken } = require('../middleware/auth');
 
 const router = express.Router();
 
-// Helper to calculate an account's dynamic current balance
-const calculateAccountBalance = (account, userTxs) => {
-  const initial = parseFloat(account.initial_balance ?? account.initialBalance ?? 0) || 0;
-  let txSum = 0;
+// Resolve both modern IDs and legacy account names while visiting the ledger once.
+function accountsWithBalances(accounts, transactions) {
+  const byId = new Map();
+  const byName = new Map();
+  const changes = accounts.map(() => 0);
+  function index(map, key, position) {
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(position);
+  }
+  accounts.forEach((account, position) => {
+    index(byId, String(account.id).trim(), position);
+    if (account.name) index(byName, account.name.trim().toLowerCase(), position);
+  });
 
-  const matchesAccount = (txAccId, txAccName, acc) => {
-    if (txAccId && String(txAccId).trim() === String(acc.id).trim()) return true;
-    if (txAccName && typeof txAccName === 'string' && acc.name) {
-      if (txAccName.trim().toLowerCase() === acc.name.trim().toLowerCase()) return true;
-    }
-    return false;
-  };
-
-  for (const t of userTxs) {
-    const amt = parseFloat(t.amount) || 0;
-    const fromAccId = t.account_id || t.accountId || t.from_account_id || t.fromAccountId;
-    const toAccId = t.to_account_id || t.toAccountId;
-
-    let fromName = t.account_name || t.from_account_name || t.fromAccountName || (typeof t.account === 'string' ? t.account : null);
-    let toName = t.to_account_name || t.toAccountName;
-
-    if (t.type === 'transfer') {
-      if ((!fromName || !toName) && typeof t.title === 'string' && t.title.includes('→')) {
-        const parts = t.title.replace(/^Transfer:\s*/i, '').split('→');
-        if (parts.length === 2) {
-          if (!fromName) fromName = parts[0].trim();
-          if (!toName) toName = parts[1].trim();
-        }
-      }
-
-      if (matchesAccount(fromAccId, fromName, account)) {
-        txSum -= amt; // Outflow from source account
-      }
-      if (matchesAccount(toAccId, toName, account)) {
-        txSum += amt; // Inflow to destination account
-      }
-    } else {
-      if (matchesAccount(fromAccId, fromName, account)) {
-        // Cash IN: income, borrowed money, loan repayment received back
-        if (t.type === 'income' || t.type === 'loan_taken' || t.type === 'loan_received') {
-          txSum += amt;
-        // Cash OUT: expense, money lent out, loan repayment paid to lender
-        } else if (t.type === 'expense' || t.type === 'loan_given' || t.type === 'loan_repaid') {
-          txSum -= amt;
-        }
-      }
+  function apply(id, name, amount) {
+    const idKey = id ? String(id).trim() : null;
+    for (const position of byId.get(idKey) || []) changes[position] += amount;
+    if (typeof name !== 'string' || !name) return;
+    for (const position of byName.get(name.trim().toLowerCase()) || []) {
+      // A row matching both its stored ID and name contributes only once.
+      if (String(accounts[position].id).trim() !== idKey) changes[position] += amount;
     }
   }
 
-  return Math.round((initial + txSum) * 100) / 100;
-};
+  for (const t of transactions) {
+    const amount = parseFloat(t.amount) || 0;
+    const fromId = t.account_id || t.accountId || t.from_account_id || t.fromAccountId;
+    let fromName = t.account_name || t.from_account_name || t.fromAccountName || (typeof t.account === 'string' ? t.account : null);
+    if (t.type === 'transfer') {
+      let toName = t.to_account_name || t.toAccountName;
+      if ((!fromName || !toName) && typeof t.title === 'string' && t.title.includes('→')) {
+        const parts = t.title.replace(/^Transfer:\s*/i, '').split('→');
+        if (parts.length === 2) {
+          fromName ||= parts[0].trim();
+          toName ||= parts[1].trim();
+        }
+      }
+      apply(fromId, fromName, -amount);
+      apply(t.to_account_id || t.toAccountId, toName, amount);
+    } else if (t.type === 'income' || t.type === 'loan_taken' || t.type === 'loan_received') {
+      apply(fromId, fromName, amount);
+    } else if (t.type === 'expense' || t.type === 'loan_given' || t.type === 'loan_repaid') {
+      apply(fromId, fromName, -amount);
+    }
+  }
+
+  return accounts.map((account, position) => {
+    const initial = parseFloat(account.initial_balance ?? account.initialBalance ?? 0) || 0;
+    return { ...account, current_balance: Math.round((initial + changes[position]) * 100) / 100 };
+  });
+}
+
+const calculateAccountBalance = (account, transactions) => accountsWithBalances([account], transactions)[0].current_balance;
 
 // Helper to generate sequential voucher ID in Dhaka time (V-YYYYMMDD-XXXX)
 const generateNextVoucherId = (userId, dateInput) => {
@@ -120,12 +122,7 @@ router.get('/', authenticateToken, (req, res) => {
       .filter({ user_id: userId })
       .value();
 
-    const result = accounts.map(acc => ({
-      ...acc,
-      current_balance: calculateAccountBalance(acc, userTxs),
-    }));
-
-    res.json(result);
+    res.json(accountsWithBalances(accounts, userTxs));
   } catch (e) {
     console.error('get accounts error', e);
     res.status(500).json({ error: 'Failed to fetch accounts' });
@@ -339,14 +336,13 @@ router.post('/transfer', authenticateToken, (req, res) => {
 
     // Recalculate both balances
     const userTxs = db.get('transactions').filter({ user_id: userId }).value();
-    const fromBalance = calculateAccountBalance(fromAccount, userTxs);
-    const toBalance = calculateAccountBalance(toAccount, userTxs);
+    const [from, to] = accountsWithBalances([fromAccount, toAccount], userTxs);
 
     res.status(201).json({
       success: true,
       transaction: newTx,
-      from_account: { ...fromAccount, current_balance: fromBalance },
-      to_account: { ...toAccount, current_balance: toBalance },
+      from_account: from,
+      to_account: to,
       message: `Successfully transferred ${transferAmount} from ${fromAccount.name} to ${toAccount.name}`
     });
   } catch (e) {
@@ -357,5 +353,6 @@ router.post('/transfer', authenticateToken, (req, res) => {
 
 module.exports = router;
 module.exports.calculateAccountBalance = calculateAccountBalance;
+module.exports.accountsWithBalances = accountsWithBalances;
 
 
