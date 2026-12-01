@@ -6,63 +6,59 @@ const db = require('../config/database');
 
 const router = express.Router();
 
-// POST /api/auth/register
+function createUser(fields) {
+  const now = new Date().toISOString();
+  const user = { ...fields, id: uuidv4(), created_at: now, updated_at: now };
+  const state = db.getState();
+  state.users.push(user);
+  state.settings.push({
+    id: uuidv4(), user_id: user.id, currency: 'USD', dateFormat: 'MM/DD/YYYY',
+    theme: 'light', notifications: true, autoBackup: false, created_at: now, updated_at: now,
+  });
+  db.write();
+  return user;
+}
+
+function sendSession(res, user, status, message) {
+  const token = jwt.sign({ userId: user.id, username: user.username }, process.env.JWT_SECRET, {
+    expiresIn: process.env.JWT_EXPIRES_IN || '7d',
+  });
+  const { password_hash, social_subject, ...safeUser } = user;
+  return res.status(status).set('Cache-Control', 'no-store').json({ message, token, user: safeUser });
+}
+
 router.post('/register', async (req, res) => {
   try {
     const { username, email, password, name } = req.body;
     if (!username || !email || !password || !name) {
       return res.status(400).json({ error: 'All fields are required' });
     }
-
-    // Check for duplicates
-    const existing = db.get('users').find(u => u.username === username || u.email === email).value();
-    if (existing) {
-      return res.status(400).json({ error: 'Username or email already exists' });
-    }
-
     const rounds = parseInt(process.env.BCRYPT_ROUNDS || '12', 10);
     const password_hash = await bcrypt.hash(password, rounds);
-
-    const userId = uuidv4();
-    const now = new Date().toISOString();
-
-    const newUser = {
-      id: userId,
-      username,
-      email,
-      name,
-      password_hash,
-      created_at: now,
-      updated_at: now,
-    };
-
-    db.get('users').push(newUser).write();
-
-    // Default settings (full row with all fields)
-    db.get('settings').push({
-      id: uuidv4(),
-      user_id: userId,
-      currency: 'USD',
-      dateFormat: 'MM/DD/YYYY',
-      theme: 'light',
-      notifications: true,
-      autoBackup: false,
-      created_at: now,
-      updated_at: now,
-    }).write();
-
-    const token = jwt.sign(
-      { userId: newUser.id, username: newUser.username },
-      process.env.JWT_SECRET,
-      { expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
-    );
-
-    const { password_hash: _ph, ...safeUser } = newUser;
-    res.status(201).json({ message: 'User created', user: safeUser, token });
+    const existing = db.get('users').find(u => u.username === username || u.email === email).value();
+    if (existing) return res.status(400).json({ error: 'Username or email already exists' });
+    sendSession(res, createUser({ username, email, name, password_hash }), 201, 'User created');
   } catch (e) {
     console.error('register error', e);
     res.status(500).json({ error: 'Failed to register' });
   }
+});
+
+router.post('/social/session', (req, res) => {
+  const identity = req.socialIdentity;
+  if (!identity) return res.status(401).json({ error: 'Start sign-in again.' });
+  const users = db.get('users').value();
+  const existing = users.find(user => user.social_subject === identity.subject);
+  if (existing) return sendSession(res, existing, 200, 'Login successful');
+  const email = identity.email.trim().toLowerCase();
+  if (email && users.some(user => user.email?.toLowerCase() === email || user.username?.toLowerCase() === email)) {
+    return res.status(409).json({ error: 'An account already uses this email. Sign in with your original method.' });
+  }
+  const base = (email.split('@')[0] || identity.name || 'member').replace(/[^a-z0-9_.-]/gi, '').slice(0, 40) || 'member';
+  let username = base;
+  while (users.some(user => user.username === username || user.email === username)) username = base + '-' + uuidv4().slice(0, 8);
+  const user = createUser({ social_subject: identity.subject, username, email, name: identity.name || username });
+  sendSession(res, user, 201, 'User created');
 });
 
 // POST /api/auth/login
@@ -74,7 +70,7 @@ router.post('/login', async (req, res) => {
     }
 
     const user = db.get('users').find(u => u.username === username || u.email === username).value();
-    if (!user) {
+    if (!user?.password_hash) {
       return res.status(401).json({ error: 'Invalid credentials' });
     }
 
@@ -83,14 +79,7 @@ router.post('/login', async (req, res) => {
       return res.status(401).json({ error: 'Invalid credentials' });
     }
 
-    const token = jwt.sign(
-      { userId: user.id, username: user.username },
-      process.env.JWT_SECRET,
-      { expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
-    );
-
-    const { password_hash: _ph, ...safeUser } = user;
-    res.json({ message: 'Login successful', user: safeUser, token });
+    sendSession(res, user, 200, 'Login successful');
   } catch (e) {
     console.error('login error', e);
     res.status(500).json({ error: 'Failed to login' });
@@ -135,6 +124,7 @@ router.post('/change-password', authenticateToken, async (req, res) => {
       return res.status(400).json({ error: 'The new password needs at least 6 characters' });
     }
     const user = db.get('users').find({ id: req.user.id }).value();
+    if (!user.password_hash) return res.status(400).json({ error: 'Manage your password with your sign-in provider.' });
     const ok = await bcrypt.compare(String(current_password || ''), user.password_hash);
     if (!ok) {
       return res.status(400).json({ error: 'The current password is not correct' });

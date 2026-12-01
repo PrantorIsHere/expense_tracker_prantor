@@ -129,6 +129,24 @@ class ApiClient {
 
   // ── Auth ──────────────────────────────────────────────────────────────────
 
+  async getSocialProviders() {
+    return this.request<{ providers: string[] }>('/auth/social/providers');
+  }
+
+  async startSocial(provider: string) {
+    return this.request<{ url: string; verifier: string }>('/auth/social/start', {
+      method: 'POST', body: JSON.stringify({ provider }),
+    });
+  }
+
+  async finishSocial(code: string, verifier: string) {
+    const data = await this.request<{ token: string; user: Record<string, unknown> }>('/auth/social/session', {
+      method: 'POST', body: JSON.stringify({ code, verifier }),
+    });
+    this.setToken(data.token);
+    localStorage.setItem('auth_user', JSON.stringify(data.user));
+  }
+
   async login(username: string, password: string) {
     const data = await this.request<{ token: string; user: Record<string, unknown> }>('/auth/login', {
       method: 'POST',

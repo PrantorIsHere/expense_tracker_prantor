@@ -30,10 +30,6 @@ export default function AuthGuard({ children }: AuthGuardProps) {
     return () => clearInterval(interval);
   }, []);
 
-  const handleAuthSuccess = (newSession: AuthSession) => {
-    setSession(newSession);
-  };
-
   if (isLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center gap-3 bg-page text-sm text-muted-foreground" role="status">
@@ -44,7 +40,7 @@ export default function AuthGuard({ children }: AuthGuardProps) {
   }
 
   if (!session) {
-    return <LoginPage onAuthSuccess={handleAuthSuccess} />;
+    return <LoginPage onAuthSuccess={setSession} />;
   }
 
   return <>{children}</>;

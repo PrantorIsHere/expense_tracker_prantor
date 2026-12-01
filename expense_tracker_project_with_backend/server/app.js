@@ -41,6 +41,10 @@ app.use(compression());
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
+const { listProviders, startSocial, verifySocial } = require('./lib/socialAuth');
+app.get('/api/auth/social/providers', listProviders);
+app.post('/api/auth/social/start', startSocial);
+app.post('/api/auth/social/session', verifySocial);
 app.use('/api', require('./config/database').middleware);
 
 app.get('/api/health', (req, res) => res.json({ status: 'OK', ts: new Date().toISOString() }));
